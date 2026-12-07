@@ -76,29 +76,64 @@ class FakeProvider:
         pass
 
 
-@pytest.mark.parametrize("level,speed,locate_calls", [("country", "balanced", 0), ("city", "balanced", 1),
-                                                      ("region", "fast", 1)])
-def test_analyzer_levels(tmp_path, features, monkeypatch, level, speed, locate_calls):
+def run_with(tmp_path, features, monkeypatch, level, speed, accuracy, loc_answers, eyes_answer=None):
+    """Runs the analyzer with fake providers; returns (final, eyes, [locate providers...])."""
     from PIL import Image
     img = Image.new("RGB", (64, 48), "gray")
-    settings = build_settings(deep_merge(DEFAULTS, {"level": level, "speed": speed}), tmp_path)
-    eyes = FakeProvider(seen(features=[{"id": "bollards.red_rect", "certainty": "high"}]))
-    loc = FakeProvider({"candidates": [{"country": "Poland", "lat": 50.06, "lon": 19.94, "place": "Krakow",
-                                        "probability": 0.7}], "clues": []})
-    made = iter([eyes, loc])
+    settings = build_settings(deep_merge(DEFAULTS, {"level": level, "speed": speed, "accuracy": accuracy}), tmp_path)
+    eyes = FakeProvider(eyes_answer or seen(features=[{"id": "bollards.red_rect", "certainty": "high"}]))
+    locs = [FakeProvider(a) for a in loc_answers]
+    made = iter([eyes, *locs])
     monkeypatch.setattr(analyzer, "make_provider", lambda *a, **k: next(made))
     an = Analyzer(settings, features=features)
-    final = asyncio.run(an.run(img))
+    return asyncio.run(an.run(img)), eyes, locs, an
+
+
+KRAKOW = {"candidates": [{"country": "Poland", "lat": 50.06, "lon": 19.94, "place": "Krakow",
+                          "probability": 0.7}], "clues": []}
+UNSURE = {"candidates": [{"country": "Poland", "lat": 50.06, "lon": 19.94, "place": "Krakow",
+                          "probability": 0.2}], "clues": []}
+
+
+@pytest.mark.parametrize("level,speed,accuracy,locate_calls", [
+    ("country", 3, 3, 0), ("city", 3, 3, 1), ("region", 4, 3, 1), ("country", 3, 4, 1)])
+def test_analyzer_levels(tmp_path, features, monkeypatch, level, speed, accuracy, locate_calls):
+    final, eyes, locs, an = run_with(tmp_path, features, monkeypatch, level, speed, accuracy, [KRAKOW, KRAKOW])
     assert final.country == "Poland" and final.level == level
-    assert len(loc.calls) == locate_calls
+    assert len(locs[0].calls) == locate_calls
     assert final.usage.calls == 1 + locate_calls
-    if level != "country" and speed == "balanced":
-        assert "Hint" in loc.calls[0]  # sequential: the locator gets the meta hint
+    if locate_calls and speed <= 3:
+        assert "Hint" in locs[0].calls[0]  # one after another: the locator gets the meta hint
+    if locate_calls and speed >= 4:
+        assert "Hint" not in locs[0].calls[0]
+
+
+def test_second_look_only_when_unsure(tmp_path, features, monkeypatch):
+    # speed 3, accuracy 3: one locator + a refiner for frames below 45% confidence
+    weak = seen(features=[{"id": "poles.shared", "certainty": "high"}], guess="Poland")  # metas alone unsure
+    final, _, (loc, refiner), _ = run_with(tmp_path, features, monkeypatch, "city", 3, 3, [KRAKOW, KRAKOW], weak)
+    assert not refiner.calls and not final.extra.get("refined")
+    final, _, (loc, refiner), _ = run_with(tmp_path, features, monkeypatch, "city", 3, 3, [UNSURE, KRAKOW], weak)
+    assert final.extra["meta_country"] == "Poland"
+    assert len(refiner.calls) == 1 and "first quick pass" in refiner.calls[0]
+    assert final.extra["refined"] and final.confidence >= 0.7 and final.usage.calls == 3
+
+
+def test_votes_run_at_once_and_merge(tmp_path, features, monkeypatch):
+    warsaw = {"candidates": [{"country": "Poland", "lat": 52.23, "lon": 21.01, "place": "Warsaw",
+                              "probability": 0.5}], "clues": [{"clue": "sign", "points_to": "Poland"}]}
+    near_krakow = {"candidates": [{"country": "Poland", "lat": 50.1, "lon": 20.0, "place": "near Krakow",
+                                   "probability": 0.6}], "clues": []}
+    final, _, locs, an = run_with(tmp_path, features, monkeypatch, "city", 5, 5, [KRAKOW, warsaw, near_krakow])
+    assert an.plan.votes == 3 and all(len(l.calls) == 1 for l in locs)
+    assert final.places[0]["place"] == "Krakow" and final.places[0]["votes"] == 2   # 2 of 3 votes
+    assert final.places[0]["probability"] == pytest.approx((0.7 + 0.6) / 3)
+    assert final.clues and final.usage.calls == 4
 
 
 def test_no_street_view(tmp_path, features, monkeypatch, settings):
     from PIL import Image
     eyes = FakeProvider(seen(is_street_view=False))
-    made = iter([eyes, FakeProvider({})])
+    made = iter([eyes, FakeProvider({}), FakeProvider({})])
     monkeypatch.setattr(analyzer, "make_provider", lambda *a, **k: next(made))
     assert asyncio.run(Analyzer(settings, features=features).run(Image.new("RGB", (8, 8)))) is None

@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 from . import __version__
-from .settings import LEVELS, SPEEDS, Settings, SettingsError, load_settings
+from .plan import ACCURACY_NAMES, SPEED_NAMES
+from .settings import LEVELS, Settings, SettingsError, load_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -18,7 +19,8 @@ def _common(p: argparse.ArgumentParser) -> None:
     g.add_argument("--config", help="path to config.toml (default: ./config.toml)")
     g.add_argument("--preset", help="one of the [presets.*] in config.toml")
     g.add_argument("--level", choices=LEVELS)
-    g.add_argument("--speed", choices=SPEEDS, help="tokens <-> speed slider")
+    g.add_argument("--speed", help="speed slider 1..5 (5 = fastest)")
+    g.add_argument("--accuracy", help="accuracy slider 1..5 (5 = most accurate)")
     g.add_argument("--provider", help="provider for both stages (claude_code, anthropic, openai, ...)")
     g.add_argument("--model", help="model for both stages")
     g.add_argument("--effort", help="effort for both stages (low, medium, high)")
@@ -29,7 +31,7 @@ def _common(p: argparse.ArgumentParser) -> None:
 
 def _overrides(a: argparse.Namespace) -> dict:
     o: dict = {}
-    for key in ("preset", "level", "speed"):
+    for key in ("preset", "level", "speed", "accuracy"):
         if getattr(a, key, None):
             o[key] = getattr(a, key)
     for stage in ("eyes", "locate"):
@@ -74,6 +76,31 @@ def cmd_eval(a):
     evaluate.run(settings_from(a), Path(a.eval_dir), a.metas, a.seed, a.label)
 
 
+def cmd_calibrate(a):
+    from . import calibrate
+    calibrate.run(settings_from(a), Path(a.eval_dir), a.metas, a.seed, a.positions, a.levels)
+
+
+def cmd_estimate(a):
+    from . import estimate
+    s = settings_from(a)
+    g = estimate.grid(s)
+    print(f"level={s.level}   models: {estimate.signature(s)}")
+    print("rows: speed, columns: accuracy; cell: seconds / right country / new tokens per screenshot")
+    print("          " + "".join(f"{ac} {ACCURACY_NAMES[ac]}".ljust(19) for ac in range(1, 6)))
+    for sp in range(1, 6):
+        cells = []
+        for ac in range(1, 6):
+            e = g[(sp, ac)]
+            mark = "*" if (sp, ac) == (s.speed, s.accuracy) else " "
+            cells.append(f"{mark}{e.secs:>4.1f}s {e.top1:>4.0%} {estimate.tokens_text(e.new_tokens):>5}".ljust(19))
+        print(f"{sp} {SPEED_NAMES[sp]:<7} " + "".join(cells))
+    sources = {e.source for e in g.values()}
+    print("* = current. New tokens leave out the cached system prompts (the feature catalog).")
+    print(("All numbers are rough: run `geometa calibrate` to measure them with your models."
+                             if sources == {"rough"} else "Measured and calibrated from data/calibration.json."))
+
+
 def cmd_scrape(a):
     from . import sources
     s = settings_from(a)
@@ -105,7 +132,11 @@ def cmd_config(a):
     s = settings_from(a)
     print(f"config:   {s.config_path or '(defaults, no config.toml)'}")
     print(f"preset:   {s.preset or '-'}")
-    print(f"level:    {s.level}    speed: {s.speed}    point: {s.point_strategy}")
+    from . import estimate
+    print(f"level:    {s.level}    speed: {s.speed} ({SPEED_NAMES[s.speed]})    "
+          f"accuracy: {s.accuracy} ({ACCURACY_NAMES[s.accuracy]})")
+    print(f"plan:     {s.plan.summary}")
+    print(f"expect:   {estimate.line(estimate.estimate(s))}")
     for name, st in (("eyes", s.eyes), ("locate", s.locate)):
         prof = s.provider(st.provider)
         key = ""
@@ -139,6 +170,19 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--eval-dir", default="eval", help="folder with <Country>/*.png and labels.csv")
     _common(r)
     r.set_defaults(func=cmd_eval)
+
+    r = sub.add_parser("estimate", help="time / accuracy / tokens for every slider position")
+    _common(r)
+    r.set_defaults(func=cmd_estimate)
+
+    r = sub.add_parser("calibrate", help="measure the slider positions with your models")
+    r.add_argument("--metas", type=int, default=0, help="add N random geometas meta images")
+    r.add_argument("--seed", type=int, default=7)
+    r.add_argument("--eval-dir", default="eval", help="folder with <Country>/*.png and labels.csv")
+    r.add_argument("--positions", default="1:1,3:3,5:5,1:5,5:1", help="speed:accuracy pairs")
+    r.add_argument("--levels", default="", help="comma-separated levels (default: the current one)")
+    _common(r)
+    r.set_defaults(func=cmd_calibrate)
 
     r = sub.add_parser("scrape", help="download metas from the sources (Plonk It, geometas)")
     r.add_argument("--source", default="all", choices=["all", "plonkit", "geometas"])

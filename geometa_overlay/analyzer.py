@@ -3,7 +3,10 @@
 Stage 1 "eyes":   a model fills a checklist of features from data/features.json,
                   scoring.py turns it into country probabilities.
 Stage 2 "locate": a model puts the photo on the map (lat/lon + place name). Skipped on the
-                  "country" level.
+                  "country" level unless accuracy is 4+. Several votes at once when the
+                  sliders ask for fast and accurate.
+Second look:      on hard frames (or always, at the top of the accuracy slider) a stronger
+                  pass re-checks the first answer.
 Final:            the map spot has priority. The country shown is the country the main dot
                   lies in, so the country and the dot can never disagree.
 
@@ -22,6 +25,7 @@ from PIL import Image
 
 from . import country_map, scoring
 from .countries import COUNTRIES, SCRIPTS
+from .geo import haversine_km
 from .providers import Usage, make_provider
 from .settings import Settings
 
@@ -119,6 +123,7 @@ Rules:
 - Be fast: no long deliberation, every string short."""
 
 PLACE_RULES = {
+    "country": """- place: the region (state / province) if you can tell, otherwise an empty string.""",
     "city": """- place: short name of the spot: the nearest notable city/town and, if useful, its state/province,
   e.g. "Marikina, Metro Manila", "Medicine Hat, Alberta", "near Mangaratiba, Rio de Janeiro".
   Latin script exactly as Google Maps labels it.""",
@@ -159,15 +164,69 @@ LOCATE_SCHEMA = {
 }
 
 
+# Each vote looks at the photo a little differently, so the votes do not just repeat each other.
+VOTE_LOOKS = [
+    {"image": "full", "focus": ""},
+    {"image": "full", "focus": "\nLook first at readable text: signs, plates, road numbers, shop names, phone codes."},
+    {"image": "zoom", "focus": "\nThis is the centre of the screenshot, enlarged. Look closely at small details."},
+]
+VOTE_RADIUS_KM = {"country": 600, "region": 250, "city": 120}
+
+REFINE_PROMPT = """
+A first quick pass answered (it may be wrong):
+{first}
+Take a second, closer look. Read every sign, plate and road number you can; check what separates
+these places from their neighbours. Keep the first answer only if the image supports it,
+otherwise correct it."""
+
+
+def zoom_center(img: Image.Image, keep: float = 0.6) -> Image.Image:
+    """The middle part of the screenshot, where the road and the details usually are."""
+    w, h = img.size
+    cw, ch = int(w * keep), int(h * keep)
+    left, top = (w - cw) // 2, (h - ch) // 2
+    return img.crop((left, top, left + cw, top + ch))
+
+
+def refine_text(hint: str, first: "Final") -> str:
+    lines = [f"- {c['country']}: {c['place']} ({c['lat']:.2f}, {c['lon']:.2f}) {c['probability']:.0%}"
+             for c in first.places] or [f"- {first.country} (no map spot)"]
+    return hint + REFINE_PROMPT.format(first="\n".join(lines))
+
+
+def merge_votes(answers: list[dict], radius_km: float) -> dict:
+    """Several locate answers -> one. Nearby candidates in the same country add up."""
+    n = len(answers)
+    points = []
+    for a in answers:
+        for c in a.get("candidates", []):
+            c = dict(c)
+            c["country"] = country_map.country_at(c["lat"], c["lon"]) or c["country"]
+            c["probability"] = float(c.get("probability") or 0) / n
+            points.append(c)
+    points.sort(key=lambda c: -c["probability"])
+    clusters: list[dict] = []
+    for c in points:
+        for cl in clusters:
+            if cl["country"] == c["country"] and haversine_km(cl["lat"], cl["lon"], c["lat"], c["lon"]) <= radius_km:
+                cl["probability"] += c["probability"]  # the strongest member keeps its spot and name
+                cl["votes"] += 1
+                break
+        else:
+            clusters.append({**c, "votes": 1})
+    clusters.sort(key=lambda c: -c["probability"])
+    return {"candidates": clusters[:3], "clues": next((a["clues"] for a in answers if a.get("clues")), [])}
+
+
 def locate_prompt(level: str) -> str:
     return LOCATE_PROMPT.replace("{place_rule}", PLACE_RULES.get(level, PLACE_RULES["city"]))
 
 
-def encode_image(img: Image.Image | str | Path) -> str:
+def encode_image(img: Image.Image | str | Path, side: int = MAX_SIDE) -> str:
     if not isinstance(img, Image.Image):
         img = Image.open(img)
     img = img.convert("RGB")
-    img.thumbnail((MAX_SIDE, MAX_SIDE))
+    img.thumbnail((side, side))
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=88)
     return base64.b64encode(buf.getvalue()).decode()
@@ -230,34 +289,54 @@ def finalize(seen: dict, verdict: scoring.Verdict, loc: dict | None, error: str 
 
 
 class Analyzer:
+    """Runs one screenshot through the stages the plan (speed + accuracy sliders) asks for."""
+
     def __init__(self, settings: Settings, features: dict[str, dict] | None = None):
         self.settings = settings
+        self.plan = plan = settings.plan
         country_map.configure(settings.data_dir)
         self.features = features if features is not None else scoring.load_features(settings.data_dir / "features.json")
         cache = settings.cache_dir
-        self.eyes = make_provider(settings.eyes, settings.provider(settings.eyes.provider),
-                                  EYES_PROMPT + catalog_text(self.features), EYES_SCHEMA, cache)
-        self.locator = None
-        if settings.use_locate:
-            self.locator = make_provider(settings.locate, settings.provider(settings.locate.provider),
-                                         locate_prompt(settings.level), LOCATE_SCHEMA, cache)
+
+        def provider(stage: str, tier: str, system: str, schema: dict, effort: str | None = None):
+            st = settings.stage_for(stage, tier, effort)
+            return make_provider(st, settings.provider(st.provider), system, schema, cache)
+
+        self.eyes = provider("eyes", plan.eyes_tier, EYES_PROMPT + catalog_text(self.features), EYES_SCHEMA)
+        self.locators = []
+        self.refiner = None
+        if plan.locate:
+            system = locate_prompt(settings.level)
+            # one provider per vote: each keeps its own warm connection, so votes really run at once
+            self.locators = [provider("locate", plan.locate_tier, system, LOCATE_SCHEMA, plan.locate_effort)
+                             for _ in range(plan.votes)]
+            if plan.refine != "never":
+                self.refiner = provider("locate", plan.refine_tier, system, LOCATE_SCHEMA, plan.locate_effort)
+
+    @property
+    def locator(self):
+        return self.locators[0] if self.locators else None
 
     @property
     def label(self) -> str:
         s = self.settings
         stages = self.eyes.label + (f" + {self.locator.label}" if self.locator else "")
-        return f"level={s.level} speed={s.speed} [{stages}]"
+        if self.refiner:
+            stages += f" (+ {self.refiner.label})"
+        return f"level={s.level} speed={s.speed} accuracy={s.accuracy} [{stages}]"
+
+    def _providers(self):
+        return [p for p in [self.eyes, *self.locators, self.refiner] if p is not None]
 
     def prewarm(self) -> None:
         """Starts provider processes / connections in advance so the hotkey does not wait."""
-        self.eyes.prewarm()
-        if self.locator:
-            self.locator.prewarm()
+        for p in self._providers():
+            p.prewarm()
 
     async def analyze(self, img) -> tuple[dict, scoring.Verdict | None, float]:
         """Stage 1 only (country from metas)."""
         t = time.perf_counter()
-        seen, _ = await self.eyes.ask(encode_image(img), "Analyze this screenshot.")
+        seen, _ = await self.eyes.ask(encode_image(img, self.plan.image_side), "Analyze this screenshot.")
         elapsed = time.perf_counter() - t
         if not seen.get("is_street_view"):
             return seen, None, elapsed
@@ -270,66 +349,110 @@ class Analyzer:
                 + (f"\nMetas found: {metas}" if metas else "")
                 + "\nWhere exactly was this taken?")
 
+    async def _locate(self, img: Image.Image, hint: str | None) -> tuple[dict, Usage]:
+        """All votes at once, merged into one answer."""
+        side = self.plan.image_side
+        variants = {"full": encode_image(img, side)}
+
+        def call(i: int, locator):
+            look = VOTE_LOOKS[i % len(VOTE_LOOKS)]
+            if look["image"] not in variants:
+                variants[look["image"]] = encode_image(zoom_center(img), side)
+            text = (hint or "Where exactly was this taken?") + look["focus"]
+            return locator.ask(variants[look["image"]], text)
+
+        results = await asyncio.gather(*(call(i, l) for i, l in enumerate(self.locators)),
+                                       return_exceptions=True)
+        answers = [r for r in results if not isinstance(r, BaseException)]
+        if not answers:
+            raise results[0]
+        usage = Usage()
+        for _, u in answers:
+            usage = usage + u
+        if len(answers) == 1:
+            return answers[0][0], usage
+        return merge_votes([a for a, _ in answers], VOTE_RADIUS_KM.get(self.settings.level, 150)), usage
+
+    def _unsure(self, f: Final) -> bool:
+        plan = self.plan
+        if plan.refine == "always":
+            return True
+        if plan.refine != "unsure":
+            return False
+        if not f.places or f.locate_error is not None or f.corrected_from is not None:
+            return True
+        # region / city: how sure the model is about the spot, not only about the country
+        sure = f.confidence if self.settings.level == "country" else f.places[0]["probability"]
+        return sure < plan.unsure_below
+
     async def run(self, img) -> Final | None:
         """Full pipeline -> one final answer, or None if there is no Street View on the screen."""
-        if self.locator and self.settings.parallel:
-            return await self._run_parallel(img)
+        if not isinstance(img, Image.Image):
+            img = Image.open(img)
+        img = img.convert("RGB")
+        plan = self.plan
         t = time.perf_counter()
-        b64 = encode_image(img)
-        seen, usage = await self.eyes.ask(b64, "Analyze this screenshot.")
-        t_eyes = time.perf_counter() - t
-        if not seen.get("is_street_view"):
-            return None
-        verdict = scoring.score(seen, self.features)
-        loc, err = None, None
-        if self.locator:
-            try:
-                loc, u = await self.locator.ask(b64, self.locate_hint(verdict))
-                usage = usage + u
-            except Exception as e:  # no map spot — still show the country from metas
-                err = str(e)
-        final = finalize(seen, verdict, loc, err)
-        final.secs = time.perf_counter() - t
-        final.level = self.settings.level
-        final.usage = usage
-        final.extra = {"eyes_s": t_eyes, "meta_country": verdict.country}
-        if self.locator:
-            final.extra["locate_s"] = final.secs - t_eyes
-        return final
-
-    async def _run_parallel(self, img) -> Final | None:
-        """Both stages at once; the locator gets no meta hint. Time = the slower stage."""
-        t = time.perf_counter()
-        b64 = encode_image(img)
+        eyes_b64 = encode_image(img, plan.image_side)
 
         async def timed(coro):
             r = await coro
             return r, time.perf_counter() - t
 
-        eyes_task = asyncio.create_task(timed(self.eyes.ask(b64, "Analyze this screenshot.")))
-        loc_task = asyncio.create_task(timed(self.locator.ask(b64, "Where exactly was this taken?")))
-        (seen, usage), t_eyes = await eyes_task
-        if not seen.get("is_street_view"):
-            loc_task.cancel()
-            return None
-        loc, err = None, None
-        try:
-            (loc, u), t_loc = await loc_task
-            usage = usage + u
-        except Exception as e:
-            t_loc, err = time.perf_counter() - t, str(e)
-        verdict = scoring.score(seen, self.features)
+        loc, err, t_loc = None, None, None
+        usage = Usage()
+        if self.locators and plan.parallel:
+            eyes_task = asyncio.create_task(timed(self.eyes.ask(eyes_b64, "Analyze this screenshot.")))
+            loc_task = asyncio.create_task(timed(self._locate(img, None)))
+            (seen, usage), t_eyes = await eyes_task
+            if not seen.get("is_street_view"):
+                loc_task.cancel()
+                return None
+            verdict = scoring.score(seen, self.features)
+            try:
+                (loc, u), t_loc = await loc_task
+                usage = usage + u
+            except Exception as e:
+                t_loc, err = time.perf_counter() - t, str(e)
+        else:
+            seen, usage = await self.eyes.ask(eyes_b64, "Analyze this screenshot.")
+            t_eyes = time.perf_counter() - t
+            if not seen.get("is_street_view"):
+                return None
+            verdict = scoring.score(seen, self.features)
+            if self.locators:
+                try:
+                    loc, u = await self._locate(img, self.locate_hint(verdict))
+                    usage = usage + u
+                except Exception as e:  # no map spot — still show the country from metas
+                    err = str(e)
+                t_loc = time.perf_counter() - t - t_eyes
+
         final = finalize(seen, verdict, loc, err)
+        extra = {"eyes_s": t_eyes, "meta_country": verdict.country}
+        if t_loc is not None:
+            extra["locate_s"] = t_loc
+
+        if self.refiner and self._unsure(final):
+            t_ref = time.perf_counter()
+            try:
+                loc2, u = await self.refiner.ask(encode_image(img, plan.image_side),
+                                                 refine_text(self.locate_hint(verdict), final))
+                usage = usage + u
+                final = finalize(seen, verdict, loc2)
+                extra["refined"] = True
+            except Exception as e:  # keep the first answer
+                extra["refine_error"] = str(e)
+            extra["refine_s"] = time.perf_counter() - t_ref
+
         final.secs = time.perf_counter() - t
         final.level = self.settings.level
         final.usage = usage
-        final.extra = {"eyes_s": t_eyes, "locate_s": t_loc, "meta_country": verdict.country}
+        final.extra = extra
         return final
 
     async def close(self) -> None:
-        await self.eyes.close()
-        if self.locator:
-            await self.locator.close()
+        for p in self._providers():
+            await p.close()
 
 
 def place_line(c: dict, home_country: str | None = None) -> str:

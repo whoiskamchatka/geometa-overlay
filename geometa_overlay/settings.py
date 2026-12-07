@@ -7,10 +7,14 @@ next to config.toml.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .plan import TIERS, Plan, make_plan, scale_value
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -18,11 +22,17 @@ else:  # pragma: no cover
     import tomli as tomllib
 
 LEVELS = ("country", "region", "city")
-SPEEDS = ("eco", "balanced", "fast", "max")
 POINT_STRATEGIES = ("probable",)
 THINKING = ("auto", "off")
 PROVIDER_TYPES = ("claude_code", "anthropic", "openai_compat")
 RESPONSE_FORMATS = ("json_schema", "json_object", "none")
+
+# Models behind the "fast" and "strong" tiers the sliders may switch to, per provider type.
+# A stage can set its own with fast_model / strong_model; unknown types keep the stage model.
+TIER_MODELS: dict[str, dict[str, str]] = {
+    "claude_code": {"fast": "haiku", "strong": "opus"},
+    "anthropic": {"fast": "claude-haiku-5-5", "strong": "claude-opus-5-5"},
+}
 
 # Ready-made provider profiles. A stage only has to name one of them and a model.
 # config.toml can change any field or add new profiles under [providers.<name>].
@@ -47,13 +57,14 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
 DEFAULTS: dict = {
     "preset": "",
     "level": "city",
-    "speed": "balanced",
+    "speed": 3,
+    "accuracy": 3,
     "point_strategy": "probable",
     "eyes": {"provider": "claude_code", "model": "sonnet", "effort": "low", "thinking": "auto",
              "max_tokens": 8000},
     "locate": {"provider": "claude_code", "model": "sonnet", "effort": "low", "thinking": "auto",
                "max_tokens": 8000},
-    "hotkeys": {"analyze": "F8", "hide": "F9", "quit": "Ctrl+Shift+F8"},
+    "hotkeys": {"analyze": "F8", "hide": "F9", "settings": "Ctrl+F8", "quit": "Ctrl+Shift+F8"},
     "capture": {
         "mode": "monitor",
         "browser_bar": 125,
@@ -84,6 +95,8 @@ class StageSettings:
     effort: str | None
     thinking: str = "auto"
     max_tokens: int = 8000
+    fast_model: str = ""     # "" = the provider default for the tier (TIER_MODELS)
+    strong_model: str = ""
 
 
 @dataclass
@@ -135,7 +148,8 @@ class Hotkey:
 @dataclass
 class Settings:
     level: str
-    speed: str
+    speed: int
+    accuracy: int
     point_strategy: str
     eyes: StageSettings
     locate: StageSettings
@@ -149,13 +163,23 @@ class Settings:
     raw: dict = field(default_factory=dict, repr=False)
 
     @property
-    def parallel(self) -> bool:
-        """Both model stages at once: faster, more tokens, no meta hint for the locator."""
-        return self.speed in ("fast", "max")
+    def plan(self) -> Plan:
+        return make_plan(self.level, self.speed, self.accuracy)
 
     @property
     def use_locate(self) -> bool:
-        return self.level != "country"
+        return self.plan.locate
+
+    def stage_for(self, name: str, tier: str = "base", effort: str | None = None) -> StageSettings:
+        """The eyes/locate stage with the model of the given tier (and an effort override)."""
+        if tier not in TIERS:
+            raise SettingsError(f"unknown tier {tier!r}")
+        st: StageSettings = getattr(self, name)
+        model = st.model
+        if tier != "base":
+            own = st.fast_model if tier == "fast" else st.strong_model
+            model = own or TIER_MODELS.get(self.provider(st.provider).type, {}).get(tier) or st.model
+        return dataclasses.replace(st, model=model, effort=effort or st.effort)
 
     def provider(self, name: str) -> ProviderProfile:
         try:
@@ -242,6 +266,13 @@ def _choice(name: str, value, allowed) -> str:
     return value
 
 
+def _scale(name: str, value) -> int:
+    try:
+        return scale_value(name, value)
+    except ValueError as e:
+        raise SettingsError(str(e)) from None
+
+
 def _stage(name: str, d: dict) -> StageSettings:
     effort = d.get("effort") or None
     return StageSettings(
@@ -250,6 +281,8 @@ def _stage(name: str, d: dict) -> StageSettings:
         effort=effort,
         thinking=_choice(f"{name}.thinking", d.get("thinking", "auto"), THINKING),
         max_tokens=int(d.get("max_tokens", 8000)),
+        fast_model=str(d.get("fast_model") or ""),
+        strong_model=str(d.get("strong_model") or ""),
     )
 
 
@@ -297,7 +330,8 @@ def build_settings(data: dict, base_dir: Path, config_path: Path | None = None) 
     providers = _providers(data.get("providers", {}))
     s = Settings(
         level=_choice("level", data["level"], LEVELS),
-        speed=_choice("speed", data["speed"], SPEEDS),
+        speed=_scale("speed", data["speed"]),
+        accuracy=_scale("accuracy", data["accuracy"]),
         point_strategy=_choice("point_strategy", data["point_strategy"], POINT_STRATEGIES),
         eyes=_stage("eyes", data["eyes"]),
         locate=_stage("locate", data["locate"]),
@@ -339,3 +373,27 @@ def load_settings(path: str | Path | None = None, overrides: dict | None = None)
     data = deep_merge(data, overrides)
     data["preset"] = preset
     return build_settings(data, base_dir, cfg)
+
+
+# ---------------------------------------------------------------- saving slider choices
+
+_TOP_KEY = r"^{key}\s*=.*$"
+
+
+def save_choices(path: Path, values: dict) -> None:
+    """Writes top-level keys (level, speed, accuracy) into config.toml, keeping everything else.
+
+    An existing `key = ...` line before the first [table] is replaced; a missing key is added
+    above the first table. Comments and formatting elsewhere stay as they are.
+    """
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    first_table = re.search(r"^\s*\[", text, re.M)
+    head, tail = (text[:first_table.start()], text[first_table.start():]) if first_table else (text, "")
+    for key, value in values.items():
+        line = f'{key} = "{value}"' if isinstance(value, str) else f"{key} = {value}"
+        pattern = re.compile(_TOP_KEY.format(key=re.escape(key)), re.M)
+        if pattern.search(head):
+            head = pattern.sub(lambda _m: line, head, count=1)
+        else:
+            head = head.rstrip("\n") + ("\n" if head.strip() else "") + line + "\n\n"
+    path.write_text(head + tail, encoding="utf-8")

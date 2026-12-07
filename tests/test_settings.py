@@ -40,15 +40,15 @@ def test_defaults_without_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     s = load_settings()
     assert s.config_path is None
-    assert (s.level, s.speed) == ("city", "balanced")
+    assert (s.level, s.speed, s.accuracy) == ("city", 3, 3)
     assert s.eyes.provider == "claude_code" and s.eyes.model == "sonnet"
     assert s.data_dir == (tmp_path / "data").resolve()
-    assert s.use_locate and not s.parallel
+    assert s.use_locate and not s.plan.parallel
 
 
 def test_config_file_and_custom_provider(tmp_path):
     s = load_settings(write(tmp_path, CONFIG))
-    assert (s.level, s.speed) == ("region", "eco")
+    assert (s.level, s.speed) == ("region", 2)  # the old name "eco" still works
     assert s.eyes.provider == "my_server" and s.eyes.effort == "low"  # effort kept from defaults
     prof = s.provider("my_server")
     assert prof.type == "openai_compat" and prof.base_url.endswith(":8000/v1")
@@ -59,10 +59,10 @@ def test_config_file_and_custom_provider(tmp_path):
 def test_preset_then_command_line_wins(tmp_path):
     p = write(tmp_path, CONFIG)
     s = load_settings(p, {"preset": "quick"})
-    assert (s.level, s.speed, s.preset) == ("country", "fast", "quick")
-    assert not s.use_locate and s.parallel
-    s = load_settings(p, {"preset": "quick", "level": "city"})
-    assert s.level == "city" and s.speed == "fast"
+    assert (s.level, s.speed, s.preset) == ("country", 4, "quick")
+    assert not s.use_locate
+    s = load_settings(p, {"preset": "quick", "level": "city", "accuracy": "5"})
+    assert s.level == "city" and s.speed == 4 and s.accuracy == 5 and s.plan.parallel
 
 
 def test_errors(tmp_path):
@@ -106,3 +106,34 @@ def test_cli_overrides():
     assert o["level"] == "country"
     assert o["eyes"] == {"provider": "anthropic", "model": "claude-haiku-5-5"}
     assert o["locate"] == {"provider": "anthropic", "model": "claude-opus-5-5"}
+
+
+def test_slider_errors(tmp_path):
+    with pytest.raises(SettingsError, match="speed must be 1..5"):
+        load_settings(write(tmp_path, "speed = 7\n"))
+    with pytest.raises(SettingsError, match="accuracy must be 1..5"):
+        load_settings(write(tmp_path, 'accuracy = "max"\n'))
+
+
+def test_tier_models(tmp_path):
+    s = load_settings(write(tmp_path, CONFIG + '\n[locate]\nstrong_model = "my-big"\n'))
+    assert s.stage_for("locate", "fast").model == "haiku"        # claude_code default
+    assert s.stage_for("locate", "strong").model == "my-big"     # own choice wins
+    assert s.stage_for("eyes", "fast").model == "llava"          # unknown provider: keep the model
+    assert s.stage_for("locate", "base", "medium").effort == "medium"
+
+
+def test_save_choices_keeps_the_rest(tmp_path):
+    from geometa_overlay.settings import save_choices
+    p = write(tmp_path, '# my settings\nlevel = "region"  # comment\nspeed = 2\n\n[eyes]\nmodel = "opus"\n')
+    save_choices(p, {"level": "city", "speed": 5, "accuracy": 4})
+    text = p.read_text(encoding="utf-8")
+    assert text.startswith("# my settings\n")
+    assert 'level = "city"' in text and "speed = 5" in text and "accuracy = 4" in text
+    assert text.index("accuracy = 4") < text.index("[eyes]") and 'model = "opus"' in text
+    s = load_settings(p)
+    assert (s.level, s.speed, s.accuracy, s.eyes.model) == ("city", 5, 4, "opus")
+    fresh = tmp_path / "new" / "config.toml"
+    fresh.parent.mkdir()
+    save_choices(fresh, {"speed": 1})
+    assert load_settings(fresh).speed == 1

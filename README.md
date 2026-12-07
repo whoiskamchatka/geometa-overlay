@@ -9,12 +9,14 @@ visual clues (bollards, plates, poles, road markings) that support the answer.
 **Features**
 
 - Three precision levels: country, region, city.
+- Separate speed and accuracy sliders, with an estimate of time, accuracy and tokens for
+  every combination.
 - Works with a Claude subscription (via Claude Code), the Anthropic API, any OpenAI-compatible
   API (OpenAI, Gemini, OpenRouter, Groq) or a local model (Ollama, LM Studio).
 - Explainable output: every answer lists the clues it is based on.
 - Token and cost tracking per analysis.
-- Measured performance: ~3.8 s median, 75–80% top-1 country accuracy
-  (Claude Sonnet, low effort).
+- Measured performance with Claude Sonnet (low effort): ~3.6 s median at the default
+  settings, ~2.4 s at the fastest accurate setting.
 
 **Fair use.** This is a study and review tool. Using it in ranked or competitive GeoGuessr
 games is cheating. Use it on Google Maps, in practice sessions, or to review a round after
@@ -50,6 +52,7 @@ geometa run
 |---|---|
 | F8 | Analyze the screen |
 | F9 | Hide the overlay |
+| Ctrl+F8 | Settings: level, speed, accuracy |
 | Ctrl+Shift+F8 | Quit |
 
 ## AI providers
@@ -81,25 +84,36 @@ model = "claude-sonnet-5-5"
 
 Check what's in effect (and whether your keys are found) with `geometa config`.
 
-## Precision and speed
+## Precision, speed and accuracy
 
-| `level` | Shows | Model calls |
+| `level` | Shows |
+|---|---|
+| `country` | country |
+| `region` | country + state / province |
+| `city` *(default)* | country, region, nearest town |
+
+Two sliders, 1 to 5 each, decide how hard the analyzer works. Tokens are not a setting:
+they are the price of the combination.
+
+| | Low accuracy | High accuracy |
 |---|---|---|
-| `country` | country | 1 |
-| `region` | country + state / province | 2 |
-| `city` *(default)* | country, region, nearest town | 2 |
+| **High speed** | small model, one call; cheapest | several answers at once, merged; most tokens |
+| **Low speed** | one cheap pass | a second, closer look on hard frames only; accurate and economical |
 
-| `speed` | How | Trade-off |
-|---|---|---|
-| `eco`, `balanced` *(default)* | stages one after another | more accurate |
-| `fast`, `max` | stages at the same time | faster, more tokens |
+On easy frames the second look is skipped, so they are answered faster and with fewer tokens.
 
-Set them in `config.toml`, save combinations as presets, or override for one run:
+Press Ctrl+F8 to open the settings window. While you move the sliders it shows the expected
+time, accuracy and tokens per screenshot. `geometa estimate` prints the same numbers for
+every position. They start as rough estimates; `geometa calibrate` measures them with your
+own models and screenshots.
 
 ```powershell
-geometa run --level country --speed fast
-geometa run --preset city_api
+geometa run --speed 5 --accuracy 2          # one run, without changing config.toml
+geometa estimate                            # 5 x 5 table for the current level
+geometa calibrate --metas 10                # measure 5 positions on 10 images
 ```
+
+Settings can also be saved as presets in `config.toml` (`geometa run --preset careful_city`).
 
 ## Commands
 
@@ -108,6 +122,8 @@ geometa run --preset city_api
 | `geometa run` | Start the overlay |
 | `geometa analyze shot.png` | Analyze image files in the console |
 | `geometa eval` | Measure accuracy, time and tokens |
+| `geometa estimate` | Expected time, accuracy and tokens for every slider position |
+| `geometa calibrate` | Measure slider positions with your models |
 | `geometa scrape` | Download metas (Plonk It, geometas) |
 | `geometa build-features` | Build the clue catalog from the metas |
 | `geometa config` | Show the settings in effect |
@@ -139,10 +155,13 @@ GeoGuessr points.
 3. Scoring. Plain Python turns those features into country probabilities: hard filters
    (driving side, script) plus weighted features. Deterministic and explainable.
 4. Locate. A second call puts the photo on the map (up to 3 spots with place names), using
-   the likely countries as a hint.
-5. Final answer. The country shown is the one the main dot actually lies in, so the
+   the likely countries as a hint. At high speed it runs at the same time as step 2; at high
+   accuracy several calls look at the photo in different ways and their answers are merged.
+5. Second look. When the spot is uncertain (and the sliders allow it), a stronger pass
+   re-checks the first answer.
+6. Final answer. The country shown is the one the main dot actually lies in, so the
    country and the dot never disagree.
-6. Overlay. The country map is drawn locally from Natural Earth outlines — no tokens.
+7. Overlay. The country map is drawn locally from Natural Earth outlines — no tokens.
 
 </details>
 
@@ -178,8 +197,8 @@ Anything built from Plonk It data and shared must stay CC BY-NC-SA 4.0.
 
 ## Roadmap
 
-Planned: better city accuracy, separate speed and accuracy controls with live estimates of
-time, accuracy and token cost, an interactive map, and a training mode.
+Planned: calibration on real screenshots with exact spots, better city accuracy, an
+interactive map, and a training mode.
 
 ## License
 

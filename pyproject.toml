@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "geometa-overlay"
-version = "0.2.0"
+version = "0.3.0"
 description = "Street View trainer and analyzer: country, region and map spot from a screenshot, with the metas that gave it away"
 readme = "README.md"
 license = "MIT"

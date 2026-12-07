@@ -58,11 +58,14 @@ def collect(settings: Settings, eval_dir: Path, n_metas: int, seed: int) -> list
     return items
 
 
-async def run_eval(settings: Settings, eval_dir: Path, n_metas: int = 0, seed: int = 7, label: str = "") -> None:
-    items = collect(settings, eval_dir, n_metas, seed)
+async def run_eval(settings: Settings, eval_dir: Path, n_metas: int = 0, seed: int = 7, label: str = "",
+                   items: list[dict] | None = None) -> dict | None:
+    """Runs the pipeline over the eval images; returns a summary (see summarize) or None."""
+    if items is None:
+        items = collect(settings, eval_dir, n_metas, seed)
     if not items:
         print(f"No images: put screenshots into {eval_dir}/<Country>/ or pass --metas N")
-        return
+        return None
     an = Analyzer(settings)
     an.prewarm()
     print(f"Evaluating {len(items)} images: {an.label}")
@@ -84,6 +87,7 @@ async def run_eval(settings: Settings, eval_dir: Path, n_metas: int = 0, seed: i
             total = total + final.usage
             row["usage"] = final.usage.as_dict()
             row.update({k: v for k, v in final.extra.items() if k.endswith("_s")})
+            row["refined"] = bool(final.extra.get("refined"))
             if it["coords"] and final.places:
                 km = haversine_km(*it["coords"], final.places[0]["lat"], final.places[0]["lon"])
                 row["km"], row["score"] = round(km, 1), geoguessr_score(km)
@@ -99,7 +103,7 @@ async def run_eval(settings: Settings, eval_dir: Path, n_metas: int = 0, seed: i
 
     n = len(rows)
     if not n:
-        return
+        return None
     top1, top3 = sum(r["top1"] for r in rows), sum(r["top3"] for r in rows)
     print(f"\n{an.label}")
     print(f"Top-1: {top1}/{n} = {top1 / n:.0%}   Top-3: {top3}/{n} = {top3 / n:.0%}")
@@ -115,12 +119,37 @@ async def run_eval(settings: Settings, eval_dir: Path, n_metas: int = 0, seed: i
     print(f"Tokens per image: {usage_line(Usage(total.input_tokens // n, total.output_tokens // n, total.cache_read_tokens // n, total.cache_write_tokens // n, (total.cost_usd / n) if total.cost_usd else None))}")
     meta_ok = sum(r["meta_country"] == r["truth"] for r in rows)
     print(f"Meta scan alone was right: {meta_ok}/{n}")
+    refined = sum(1 for r in rows if r.get("refined"))
+    if refined:
+        print(f"Second look on {refined}/{n} images")
     if label:
         out = settings.data_dir / f"eval_{label}.json"
         out.write_text(json.dumps({"settings": an.label, "rows": rows}, indent=1), encoding="utf-8")
         print(f"saved -> {out}")
     for name, truth, got in misses:
         print(f"  miss: {truth} -> {got}  ({name})")
+    return summarize(rows)
+
+
+def summarize(rows: list[dict]) -> dict:
+    """The numbers a calibration point keeps."""
+    n = len(rows)
+    usages = [Usage(**r["usage"]) for r in rows if "usage" in r]
+    total = sum(usages, Usage())
+    k = max(len(usages), 1)
+    out = {
+        "n": n,
+        "top1": round(sum(r["top1"] for r in rows) / n, 3),
+        "secs_median": round(statistics.median(r["secs"] for r in rows), 2),
+        "tokens": total.total_input // k + total.output_tokens // k,
+        "new_tokens": (total.input_tokens + total.cache_write_tokens + total.output_tokens) // k,
+        "km_median": None,
+        "cost_usd": round(total.cost_usd / k, 5) if total.cost_usd else None,
+    }
+    scored = [r["km"] for r in rows if "km" in r]
+    if scored:
+        out["km_median"] = round(statistics.median(scored), 1)
+    return out
 
 
 def run(settings: Settings, eval_dir: Path, n_metas: int, seed: int, label: str) -> None:

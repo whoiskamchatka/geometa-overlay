@@ -9,16 +9,19 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import dataclasses
 import ctypes.wintypes as wt
 import queue
 import threading
 import tkinter as tk
 import traceback
+from pathlib import Path
 
 from . import capture
 from .analyzer import Analyzer, place_line, usage_line
 from .overlay import Overlay
-from .settings import Hotkey, Settings
+from .settings import Hotkey, Settings, save_choices
+from .settings_window import SettingsWindow
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
@@ -67,6 +70,40 @@ class App:
         self.root = tk.Tk()
         self.overlay = Overlay(self.root, settings.overlay)
         self.busy = False
+        self.settings_window: SettingsWindow | None = None
+
+    def on_settings(self):
+        if self.settings_window and self.settings_window.exists():
+            self.settings_window.close()
+            return
+        self.settings_window = SettingsWindow(self.root, self.settings, self.apply_choices)
+
+    def apply_choices(self, level: str, speed: int, accuracy: int):
+        """New slider values: save them into config.toml and rebuild the analyzer."""
+        s = self.settings
+        if (level, speed, accuracy) == (s.level, s.speed, s.accuracy):
+            return
+        self.settings = dataclasses.replace(s, level=level, speed=speed, accuracy=accuracy)
+        old = self.analyzer
+        try:
+            self.analyzer = Analyzer(self.settings)
+        except Exception as e:
+            self.settings, self.analyzer = s, old
+            print(f"! could not apply the settings: {e}")
+            return
+        async def close_old(wait: float):
+            await asyncio.sleep(wait)  # a running analysis finishes on the old analyzer
+            await old.close()
+
+        asyncio.run_coroutine_threadsafe(close_old(30 if self.busy else 0), self.loop)
+        self.loop.call_soon_threadsafe(self.analyzer.prewarm)
+        path = s.config_path or Path.cwd() / "config.toml"
+        try:
+            save_choices(path, {"level": level, "speed": speed, "accuracy": accuracy})
+            saved = f"saved to {path}"
+        except OSError as e:
+            saved = f"not saved: {e}"
+        print(f"Settings: {self.analyzer.label} ({saved})")
 
     def anchor(self, win: capture.Window) -> tuple[int, int]:
         """Top-right corner of the window, below the browser address bar."""
@@ -111,6 +148,8 @@ class App:
                     self.on_analyze()
                 elif kind == "hide":
                     self.overlay.hide()
+                elif kind == "settings":
+                    self.on_settings()
                 elif kind == "result":
                     self.on_result(*payload)
                 elif kind == "quit":
@@ -132,7 +171,8 @@ class App:
     def run(self):
         keys = self.settings.hotkeys
         print(f"GeoMeta Overlay is running ({self.analyzer.label}).")
-        print(f"{keys['analyze'].text} — analyze, {keys['hide'].text} — hide, {keys['quit'].text} — quit.")
+        extra = f", {keys['settings'].text} — settings" if "settings" in keys else ""
+        print(f"{keys['analyze'].text} — analyze, {keys['hide'].text} — hide{extra}, {keys['quit'].text} — quit.")
         self.root.after(30, self.poll)
         self.root.mainloop()
 

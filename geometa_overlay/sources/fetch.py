@@ -1,6 +1,6 @@
 """A polite HTTP client for the data adapters.
 
-Rules (see SOURCES_AUDIT.md):
+Rules:
   - robots.txt is checked before every request; a disallowed URL is never fetched;
   - one request at a time per site, with a pause between requests;
   - an honest User-Agent;

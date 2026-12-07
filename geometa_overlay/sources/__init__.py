@@ -1,6 +1,6 @@
 """Data adapters. Each one downloads a source into <data_dir>/sources/<name>/ on the user's machine.
 
-Which sources may be used, and how: SOURCES_AUDIT.md.
+Only sources whose terms allow personal, non-commercial use are included.
 """
 from __future__ import annotations
 

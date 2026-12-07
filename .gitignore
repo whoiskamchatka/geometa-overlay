@@ -34,3 +34,7 @@ data/*.txt
 # Your eval screenshots and results (private)
 eval/
 data/eval_*.json
+
+# Local planning notes (not published)
+ROADMAP.md
+SOURCES_AUDIT.md

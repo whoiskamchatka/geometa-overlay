@@ -140,7 +140,7 @@ def build_parser() -> argparse.ArgumentParser:
     _common(r)
     r.set_defaults(func=cmd_eval)
 
-    r = sub.add_parser("scrape", help="download metas from the sources (see SOURCES_AUDIT.md)")
+    r = sub.add_parser("scrape", help="download metas from the sources (Plonk It, geometas)")
     r.add_argument("--source", default="all", choices=["all", "plonkit", "geometas"])
     r.add_argument("--images", action="store_true", help="also download the images into the local cache")
     r.add_argument("--only", help="plonkit: comma-separated guide slugs, e.g. poland,japan")

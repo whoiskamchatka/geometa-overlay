@@ -8,7 +8,7 @@ import tkinter as tk
 from PIL import ImageTk
 
 from . import country_map
-from .analyzer import Final, place_line
+from .analyzer import CHECKLIST, Final, place_line
 from .settings import OverlaySettings
 
 user32 = ctypes.windll.user32
@@ -78,10 +78,10 @@ class Overlay:
     def hide(self):
         self.root.withdraw()
 
-    def show_loading(self, anchor, level: str = "city"):
+    def show_loading(self, anchor):
         self._clear()
         self._label("Analyzing…", 13, ACCENT, bold=True)
-        self._label("reading metas" if level == "country" else "reading metas and placing it on the map", 9, DIM)
+        self._label("reading metas and placing it on the map", 9, DIM)
         self._show_at(anchor, 90)
 
     def show_message(self, text, anchor, seconds=3):
@@ -95,7 +95,8 @@ class Overlay:
         # country
         color = GOOD if f.confidence >= 0.6 else WARN if f.confidence >= 0.25 else DIM
         self._label(f.country, 20, FG, bold=True)
-        self._label(f"{f.confidence:.0%} confident  ·  {f.secs:.1f} s", 10, color, bold=True)
+        toks = f.usage.total_input + f.usage.output_tokens
+        self._label(f"{f.confidence:.0%} confident  ·  {f.secs:.1f} s  ·  {toks / 1000:.0f}k tokens", 10, color, bold=True)
         if f.corrected_from:
             self._label(f"metas pointed to {f.corrected_from} — corrected by the location", 9, WARN)
         others = "   ".join(f"{c} {p:.0%}" for c, p in f.others if p >= 0.01)
@@ -129,7 +130,9 @@ class Overlay:
         # driving side / script
         side = {"left": "left-hand traffic", "right": "right-hand traffic"}.get(f.seen.get("driving_side"))
         scripts = [s for s in f.seen.get("scripts", []) if s != "latin"]
-        base = ", ".join(x for x in [side, scripts and "script: " + ", ".join(scripts)] if x)
+        sun = {"north": "sun in the north: southern hemisphere",
+               "south": "sun in the south: northern hemisphere"}.get(f.seen.get("sun"))
+        base = ", ".join(x for x in [side, scripts and "script: " + ", ".join(scripts), sun] if x)
         if base:
             self._label(base, 9, DIM, pady=(4, 0))
 
@@ -140,4 +143,14 @@ class Overlay:
             self._label("Metas", 10, ACCENT, bold=True)
             for e in metas:
                 self._label(f"+{e.points:.1f}  {e.text}", 9, FG, pady=(0, 3))
+
+        # the map-spot model's checklist: what it saw, item by item (far and blurry things too)
+        seen_items = [(CHECKLIST[k], v) for k, v in f.checklist.items() if k in CHECKLIST][:6]
+        if seen_items:
+            self._line()
+            self._label("Seen", 10, ACCENT, bold=True)
+            for name, text in seen_items:
+                self._label(f"{name}: {text}"[:110], 9, DIM, pady=(0, 2))
+        if f.meta_only:
+            self._label("meta only: no AI guess, no map dot", 8, DIM, pady=(4, 0))
         self._show_at(anchor, self.cfg.seconds)

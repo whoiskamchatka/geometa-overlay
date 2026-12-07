@@ -21,7 +21,6 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
     import tomli as tomllib
 
-LEVELS = ("country", "region", "city")
 POINT_STRATEGIES = ("probable",)
 THINKING = ("auto", "off")
 PROVIDER_TYPES = ("claude_code", "anthropic", "openai_compat")
@@ -56,27 +55,18 @@ BUILTIN_PROVIDERS: dict[str, dict] = {
 
 DEFAULTS: dict = {
     "preset": "",
-    "level": "city",
     "speed": 3,
     "accuracy": 3,
+    "meta_only": False,
     "point_strategy": "probable",
-    "eyes": {"provider": "claude_code", "model": "sonnet", "effort": "low", "thinking": "auto",
-             "max_tokens": 8000},
-    "locate": {"provider": "claude_code", "model": "sonnet", "effort": "low", "thinking": "auto",
-               "max_tokens": 8000},
+    # the AI for both stages; [eyes] / [locate] may override any of it per stage
+    "provider": "claude_code",
+    "model": "sonnet",
+    "effort": "low",
+    "eyes": {},
+    "locate": {},
     "hotkeys": {"analyze": "F8", "hide": "F9", "settings": "Ctrl+F8", "quit": "Ctrl+Shift+F8"},
-    "capture": {
-        "mode": "monitor",
-        "browser_bar": 125,
-        "window_title_keywords": ["Google Maps", "Google Карты", "Карты Google", "Google Mapy"],
-        "save_last_shot": True,
-        "masks": [
-            {"corner": "top-left", "x": 0, "y": 0, "width": 460, "height": 160},
-            {"corner": "bottom-left", "x": 0, "y": 0, "width": 360, "height": 260},
-            {"corner": "bottom-right", "x": 0, "y": 0, "width": 120, "height": 340},
-            {"corner": "bottom-left", "x": 0, "y": 0, "width": "full", "height": 32},
-        ],
-    },
+    "capture": {"mode": "monitor", "save_last_shot": True},
     "overlay": {"seconds": 25, "alpha": 0.97},
     "paths": {"data_dir": "data"},
     "providers": {},
@@ -115,20 +105,8 @@ class ProviderProfile:
 
 
 @dataclass
-class Mask:
-    corner: str
-    x: int
-    y: int
-    width: int | None  # None = full width
-    height: int
-
-
-@dataclass
 class CaptureSettings:
     mode: str
-    browser_bar: int
-    window_title_keywords: list[str]
-    masks: list[Mask]
     save_last_shot: bool
 
 
@@ -147,10 +125,10 @@ class Hotkey:
 
 @dataclass
 class Settings:
-    level: str
     speed: int
     accuracy: int
     point_strategy: str
+    meta_only: bool
     eyes: StageSettings
     locate: StageSettings
     hotkeys: dict[str, Hotkey]
@@ -164,11 +142,7 @@ class Settings:
 
     @property
     def plan(self) -> Plan:
-        return make_plan(self.level, self.speed, self.accuracy)
-
-    @property
-    def use_locate(self) -> bool:
-        return self.plan.locate
+        return make_plan(self.speed, self.accuracy, self.meta_only)
 
     def stage_for(self, name: str, tier: str = "base", effort: str | None = None) -> StageSettings:
         """The eyes/locate stage with the model of the given tier (and an effort override)."""
@@ -273,6 +247,14 @@ def _scale(name: str, value) -> int:
         raise SettingsError(str(e)) from None
 
 
+def _bool(name: str, value) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false", "yes", "no", "1", "0"):
+        return value.strip().lower() in ("true", "yes", "1")
+    raise SettingsError(f"{name} must be true or false; got {value!r}")
+
+
 def _stage(name: str, d: dict) -> StageSettings:
     effort = d.get("effort") or None
     return StageSettings(
@@ -303,17 +285,6 @@ def _providers(user: dict) -> dict[str, ProviderProfile]:
     return out
 
 
-def _masks(items: list[dict]) -> list[Mask]:
-    out = []
-    for m in items:
-        corner = _choice("capture.masks.corner", m["corner"],
-                         ("top-left", "top-right", "bottom-left", "bottom-right"))
-        width = m.get("width", "full")
-        out.append(Mask(corner, int(m.get("x", 0)), int(m.get("y", 0)),
-                        None if width == "full" else int(width), int(m["height"])))
-    return out
-
-
 def apply_preset(data: dict, name: str) -> dict:
     """A preset is a [presets.<name>] table that overrides any of the top-level settings."""
     if not name:
@@ -328,19 +299,18 @@ def build_settings(data: dict, base_dir: Path, config_path: Path | None = None) 
     """data: defaults merged with config.toml, the preset and overrides already applied."""
     preset = data.get("preset") or ""
     providers = _providers(data.get("providers", {}))
+    common = {k: data[k] for k in ("provider", "model", "effort") if data.get(k) is not None}
     s = Settings(
-        level=_choice("level", data["level"], LEVELS),
         speed=_scale("speed", data["speed"]),
         accuracy=_scale("accuracy", data["accuracy"]),
         point_strategy=_choice("point_strategy", data["point_strategy"], POINT_STRATEGIES),
-        eyes=_stage("eyes", data["eyes"]),
-        locate=_stage("locate", data["locate"]),
+        meta_only=_bool("meta_only", data["meta_only"]),
+        eyes=_stage("eyes", {**common, **data["eyes"]}),
+        locate=_stage("locate", {**common, **data["locate"]}),
         hotkeys={k: parse_hotkey(v) for k, v in data["hotkeys"].items()},
         capture=CaptureSettings(
+            # old configs may still have browser_bar / masks / window_title_keywords: ignored
             mode=_choice("capture.mode", data["capture"]["mode"], ("monitor", "window")),
-            browser_bar=int(data["capture"]["browser_bar"]),
-            window_title_keywords=list(data["capture"]["window_title_keywords"]),
-            masks=_masks(data["capture"]["masks"]),
             save_last_shot=bool(data["capture"]["save_last_shot"]),
         ),
         overlay=OverlaySettings(seconds=float(data["overlay"]["seconds"]), alpha=float(data["overlay"]["alpha"])),
@@ -381,7 +351,7 @@ _TOP_KEY = r"^{key}\s*=.*$"
 
 
 def save_choices(path: Path, values: dict) -> None:
-    """Writes top-level keys (level, speed, accuracy) into config.toml, keeping everything else.
+    """Writes top-level keys (speed, accuracy) into config.toml, keeping everything else.
 
     An existing `key = ...` line before the first [table] is replaced; a missing key is added
     above the first table. Comments and formatting elsewhere stay as they are.
@@ -390,7 +360,10 @@ def save_choices(path: Path, values: dict) -> None:
     first_table = re.search(r"^\s*\[", text, re.M)
     head, tail = (text[:first_table.start()], text[first_table.start():]) if first_table else (text, "")
     for key, value in values.items():
-        line = f'{key} = "{value}"' if isinstance(value, str) else f"{key} = {value}"
+        if isinstance(value, bool):
+            line = f"{key} = {'true' if value else 'false'}"
+        else:
+            line = f'{key} = "{value}"' if isinstance(value, str) else f"{key} = {value}"
         pattern = re.compile(_TOP_KEY.format(key=re.escape(key)), re.M)
         if pattern.search(head):
             head = pattern.sub(lambda _m: line, head, count=1)

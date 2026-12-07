@@ -7,7 +7,7 @@ Image sources:
                                close up; country only).
 
     geometa eval --metas 30
-    geometa eval --level region --provider anthropic --model claude-sonnet-5-5 --label api
+    geometa eval --speed 5 --accuracy 4 --provider anthropic --model claude-sonnet-5-5 --label api
 """
 from __future__ import annotations
 
@@ -64,7 +64,9 @@ async def run_eval(settings: Settings, eval_dir: Path, n_metas: int = 0, seed: i
     if items is None:
         items = collect(settings, eval_dir, n_metas, seed)
     if not items:
-        print(f"No images: put screenshots into {eval_dir}/<Country>/ or pass --metas N")
+        print("No images to test on. Either:\n"
+              f"  - put your own screenshots into {eval_dir / '<Country>'} (the honest test), or\n"
+              "  - use downloaded meta pictures, e.g. 10 of them:  geometa eval --metas 10")
         return None
     an = Analyzer(settings)
     an.prewarm()
@@ -117,8 +119,9 @@ async def run_eval(settings: Settings, eval_dir: Path, n_metas: int = 0, seed: i
         print(f"Distance: median {statistics.median(r['km'] for r in scored):.0f} km; "
               f"GeoGuessr points: mean {statistics.mean(r['score'] for r in scored):.0f} ({len(scored)} with exact spots)")
     print(f"Tokens per image: {usage_line(Usage(total.input_tokens // n, total.output_tokens // n, total.cache_read_tokens // n, total.cache_write_tokens // n, (total.cost_usd / n) if total.cost_usd else None))}")
-    meta_ok = sum(r["meta_country"] == r["truth"] for r in rows)
-    print(f"Meta scan alone was right: {meta_ok}/{n}")
+    if any(r["meta_country"] for r in rows):
+        meta_ok = sum(r["meta_country"] == r["truth"] for r in rows)
+        print(f"Meta scan alone was right: {meta_ok}/{n}")
     refined = sum(1 for r in rows if r.get("refined"))
     if refined:
         print(f"Second look on {refined}/{n} images")
@@ -132,7 +135,7 @@ async def run_eval(settings: Settings, eval_dir: Path, n_metas: int = 0, seed: i
 
 
 def summarize(rows: list[dict]) -> dict:
-    """The numbers a calibration point keeps."""
+    """The main numbers of an eval run."""
     n = len(rows)
     usages = [Usage(**r["usage"]) for r in rows if "usage" in r]
     total = sum(usages, Usage())

@@ -58,5 +58,16 @@ SCRIPTS = {
     "korean_hangul": {"South Korea"},
 }
 
+# Hemispheres, for the sun meta (with a compass: the sun in the north -> southern hemisphere).
+# Countries on or near the equator are in neither set and are never filtered.
+SOUTHERN = {
+    "American Samoa", "Argentina", "Australia", "Bolivia", "Botswana", "Brazil", "Chile",
+    "Christmas Island", "Eswatini", "Lesotho", "Madagascar", "New Zealand", "Peru", "Réunion",
+    "South Africa", "Uruguay",
+}
+EQUATORIAL = {"Colombia", "Ecuador", "Indonesia", "Kenya", "Malaysia", "Rwanda", "Singapore", "Uganda"}
+NORTHERN = set(COUNTRIES) - SOUTHERN - EQUATORIAL
+
 assert LEFT_DRIVING <= set(COUNTRIES)
+assert SOUTHERN <= set(COUNTRIES) and EQUATORIAL <= set(COUNTRIES)
 assert all(s <= set(COUNTRIES) for s in SCRIPTS.values())

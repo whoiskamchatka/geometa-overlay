@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from .base import Provider, ProviderError, Usage, json_instruction, parse_json
+from .base import Provider, ProviderError, Usage, image_list, json_instruction, parse_json
 
 
 class OpenAICompatProvider(Provider):
@@ -31,14 +31,15 @@ class OpenAICompatProvider(Provider):
         fmt = self.profile.response_format
         self.system_text = self.system if fmt == "json_schema" else self.system + json_instruction(self.schema)
 
-    def request(self, image_b64: str, text: str) -> dict:
+    def request(self, image_b64: str | list[str], text: str) -> dict:
         req = {
             "model": self.stage.model,
             "messages": [
                 {"role": "system", "content": self.system_text},
                 {"role": "user", "content": [
                     {"type": "text", "text": text},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+                    *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b}"}}
+                      for b in image_list(image_b64)),
                 ]},
             ],
             self.profile.max_tokens_param: self.stage.max_tokens,
@@ -53,7 +54,7 @@ class OpenAICompatProvider(Provider):
             req["reasoning_effort"] = self.stage.effort
         return req
 
-    async def _ask(self, image_b64: str, text: str) -> tuple[dict, Usage]:
+    async def _ask(self, image_b64: str | list[str], text: str) -> tuple[dict, Usage]:
         try:
             resp = await self.client.chat.completions.create(**self.request(image_b64, text))
         except Exception as e:

@@ -15,10 +15,12 @@ import hashlib
 
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ResultMessage
 
-from .base import Provider, ProviderError, Usage, json_instruction, parse_json
+from .base import Provider, ProviderError, Usage, image_list, json_instruction, parse_json
 
 # A long system prompt does not fit into the Windows command line: pass it as a file.
 FILE_PROMPT_OVER = 6000
+# effort -> thinking budget in tokens (low: no forced thinking)
+THINKING_BUDGET = {"medium": 2000, "high": 8000}
 
 
 class ClaudeCodeProvider(Provider):
@@ -35,6 +37,10 @@ class ClaudeCodeProvider(Provider):
         else:
             system_prompt = prompt
         kw = {"effort": self.stage.effort} if self.stage.effort else {}
+        budget = THINKING_BUDGET.get(self.stage.effort or "")
+        if budget and self.stage.thinking != "off":
+            # effort alone lets the model skip thinking on a picture; a budget makes it think
+            kw["thinking"] = {"type": "enabled", "budget_tokens": budget}
         self.options = ClaudeAgentOptions(system_prompt=system_prompt, tools=[], setting_sources=[],
                                           model=self.stage.model, **kw)
         self._spare: asyncio.Task | None = None
@@ -48,7 +54,7 @@ class ClaudeCodeProvider(Provider):
         if self._spare is None:
             self._spare = asyncio.create_task(self._new_client())
 
-    async def _ask(self, image_b64: str, text: str) -> tuple[dict, Usage]:
+    async def _ask(self, image_b64: str | list[str], text: str) -> tuple[dict, Usage]:
         self.prewarm()
         task, self._spare = self._spare, None
         client = await task
@@ -58,7 +64,8 @@ class ClaudeCodeProvider(Provider):
             yield {
                 "type": "user",
                 "message": {"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_b64}},
+                    *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}
+                      for b in image_list(image_b64)),
                     {"type": "text", "text": text},
                 ]},
                 "parent_tool_use_id": None,

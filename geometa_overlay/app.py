@@ -27,6 +27,7 @@ user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
 MOD_NOREPEAT = 0x4000
+TOP_OFFSET = 140  # px at 100% scaling: below a browser's tabs and address bar
 
 
 class HotkeyThread(threading.Thread):
@@ -78,12 +79,12 @@ class App:
             return
         self.settings_window = SettingsWindow(self.root, self.settings, self.apply_choices)
 
-    def apply_choices(self, level: str, speed: int, accuracy: int):
+    def apply_choices(self, speed: int, accuracy: int, meta_only: bool):
         """New slider values: save them into config.toml and rebuild the analyzer."""
         s = self.settings
-        if (level, speed, accuracy) == (s.level, s.speed, s.accuracy):
+        if (speed, accuracy, meta_only) == (s.speed, s.accuracy, s.meta_only):
             return
-        self.settings = dataclasses.replace(s, level=level, speed=speed, accuracy=accuracy)
+        self.settings = dataclasses.replace(s, speed=speed, accuracy=accuracy, meta_only=meta_only)
         old = self.analyzer
         try:
             self.analyzer = Analyzer(self.settings)
@@ -99,16 +100,16 @@ class App:
         self.loop.call_soon_threadsafe(self.analyzer.prewarm)
         path = s.config_path or Path.cwd() / "config.toml"
         try:
-            save_choices(path, {"level": level, "speed": speed, "accuracy": accuracy})
+            save_choices(path, {"speed": speed, "accuracy": accuracy, "meta_only": meta_only})
             saved = f"saved to {path}"
         except OSError as e:
             saved = f"not saved: {e}"
         print(f"Settings: {self.analyzer.label} ({saved})")
 
     def anchor(self, win: capture.Window) -> tuple[int, int]:
-        """Top-right corner of the window, below the browser address bar."""
+        """Top-right corner of the window, a little below the top (browser tabs and address bar)."""
         s = win.scale
-        return win.right - int(16 * s), win.top + int((self.settings.capture.browser_bar + 12) * s)
+        return win.right - int(16 * s), win.top + int(TOP_OFFSET * s)
 
     def on_analyze(self):
         if self.busy:
@@ -118,7 +119,7 @@ class App:
         img, win = capture.capture(self.settings.capture, self.settings.data_dir / "last_shot.jpg")
         anchor = self.anchor(win)
         self.busy = True
-        self.overlay.show_loading(anchor, self.settings.level)
+        self.overlay.show_loading(anchor)
         fut = asyncio.run_coroutine_threadsafe(self.analyzer.run(img), self.loop)
         fut.add_done_callback(lambda f: self.events.put(("result", (f, anchor))))
 

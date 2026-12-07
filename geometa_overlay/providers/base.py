@@ -41,6 +41,11 @@ class Usage:
         return {f.name: getattr(self, f.name) for f in fields(self)}
 
 
+def image_list(images: str | list[str]) -> list[str]:
+    """One base64 JPEG or several -> a list (several are sent in one message, in this order)."""
+    return [images] if isinstance(images, str) else list(images)
+
+
 def json_instruction(schema: dict) -> str:
     """Appended to a system prompt when the provider cannot enforce the schema itself."""
     return ("\n\n# Output format\nReply with ONLY one JSON object — no prose, no code fences — "
@@ -74,7 +79,8 @@ class Provider(ABC):
     def prewarm(self) -> None:
         """Called from the running event loop before the first request (optional)."""
 
-    async def ask(self, image_b64: str, text: str) -> tuple[dict, Usage]:
+    async def ask(self, image_b64: str | list[str], text: str) -> tuple[dict, Usage]:
+        """image_b64: one base64 JPEG, or a list of them sent together in one message."""
         try:
             return await self._ask(image_b64, text)
         except ValueError as e:  # broken JSON (rare) — one retry
@@ -82,7 +88,7 @@ class Provider(ABC):
             return await self._ask(image_b64, text)
 
     @abstractmethod
-    async def _ask(self, image_b64: str, text: str) -> tuple[dict, Usage]:
+    async def _ask(self, image_b64: str | list[str], text: str) -> tuple[dict, Usage]:
         """Must raise ValueError for an unparsable answer and ProviderError for other failures."""
 
     async def close(self) -> None:

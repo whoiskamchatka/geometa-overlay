@@ -14,46 +14,58 @@ def test_scale_values():
 
 
 def test_corners():
-    cheap = make_plan("city", 5, 1)
-    assert cheap.locate_tier == "fast" and cheap.votes == 1 and cheap.refine == "never"
-    fast_accurate = make_plan("city", 5, 5)
-    assert fast_accurate.parallel and fast_accurate.votes == 3 and fast_accurate.refine == "never"
-    slow_accurate = make_plan("city", 1, 5)
-    assert not slow_accurate.parallel and slow_accurate.votes == 1 and slow_accurate.refine == "always"
-    default = make_plan("city", 3, 3)
-    assert default.refine == "unsure" and default.locate_tier == "base" and default.image_side == 1568
+    cheap = make_plan(5, 1)
+    assert cheap.tier == "fast" and not cheap.eyes and cheap.votes == 1 and cheap.brief and cheap.image_side == 768
+    fast_accurate = make_plan(5, 5)
+    assert fast_accurate.parallel and fast_accurate.votes == 6 and not fast_accurate.second_looks
+    slow_accurate = make_plan(1, 5)
+    assert slow_accurate.tier == "strong" and slow_accurate.effort == "high" and slow_accurate.second_looks == 2
+    assert len(slow_accurate.eyes_looks) == 5 and not slow_accurate.parallel
+    default = make_plan(3, 3)
+    assert default.tier == "base" and default.eyes and default.votes == 2 and default.second_looks == 1
+    meta = make_plan(1, 5, meta_only=True)
+    assert meta.meta_only and not meta.looks and not meta.second_looks
+    assert make_plan(1, 5, True).eyes_looks == make_plan(5, 1, True).eyes_looks   # sliders do not apply
+    assert make_plan(4, 1).second_looks == 1 and make_plan(1, 1).second_looks == 3   # no catalog: more looks
 
 
-def test_country_level_locates_only_when_accuracy_matters():
-    assert not make_plan("country", 3, 3).locate
-    assert make_plan("country", 3, 4).locate
-
-
-def test_rough_estimates_move_the_right_way():
-    for level in ("country", "city"):
-        for s in SCALE:
-            row = [estimate.rough(make_plan(level, s, a)) for a in SCALE]
-            assert all(x.top1 <= y.top1 for x, y in zip(row, row[1:]))      # more accuracy, never worse
+def test_every_step_changes_the_plan():
+    """Neighbouring slider positions never do the same thing."""
+    for s in SCALE:
         for a in SCALE:
-            col = [estimate.rough(make_plan(level, s, a)) for s in SCALE]
-            assert all(x.secs >= y.secs for x, y in zip(col, col[1:]))      # more speed, never slower
-    # fast and accurate costs more tokens than slow and accurate
-    assert estimate.rough(make_plan("city", 5, 5)).new_tokens > estimate.rough(make_plan("city", 1, 5)).new_tokens
+            if a < 5:
+                assert make_plan(s, a).summary != make_plan(s, a + 1).summary, (s, a)
+            if s < 5:
+                assert make_plan(s, a).summary != make_plan(s + 1, a).summary, (s, a)
 
 
-def test_estimate_uses_calibration(tmp_path):
-    s = build_settings(deep_merge(DEFAULTS, {"speed": 3, "accuracy": 3}), tmp_path)
-    assert estimate.estimate(s).source == "rough"
-    point = estimate.make_point(s, {"n": 10, "top1": 0.9, "secs_median": 3.0, "tokens": 30000,
-                                    "new_tokens": 4000, "km_median": 50.0, "cost_usd": None})
-    estimate.save_point(s.data_dir, point)
-    e = estimate.estimate(s)
-    assert e.source == "measured" and (e.secs, e.top1, e.km) == (3.0, 0.9, 50)
-    faster = estimate.estimate(s, speed=5)
-    assert faster.source == "calibrated" and faster.secs < 3.0
-    assert estimate.estimate(s, level="region").source == "rough"   # nothing measured there
-    estimate.save_point(s.data_dir, {**point, "top1": 0.8})         # same position: replaced
-    assert len(estimate.load_calibration(s.data_dir)) == 1
+def test_outlook_moves_the_right_way():
+    for s in SCALE:
+        row = [estimate.outlook(s, a) for a in SCALE]
+        assert all(x.accuracy <= y.accuracy for x, y in zip(row, row[1:]))      # more accuracy, never worse
+        assert all(x.fills[1] < y.fills[1] for x, y in zip(row, row[1:]))       # and the bar always moves
+        assert all(x.total_tokens < y.total_tokens for x, y in zip(row, row[1:]))
+    for a in SCALE:
+        col = [estimate.outlook(s, a) for s in SCALE]
+        assert all(x.time >= y.time for x, y in zip(col, col[1:]))              # more speed, never slower
+        assert all(x.secs > y.secs for x, y in zip(col, col[1:]))
+
+
+def test_steps_are_big():
+    """Every accuracy step at least ~1.3x the tokens, every speed step at least ~1.3x the time."""
+    for s in SCALE:
+        for a in range(1, 5):
+            lo, hi = estimate.outlook(s, a), estimate.outlook(s, a + 1)
+            assert hi.total_tokens >= 1.3 * lo.total_tokens, (s, a)
+    for a in SCALE:
+        for s in range(1, 5):
+            slow, fast = estimate.outlook(s, a), estimate.outlook(s + 1, a)
+            assert slow.secs >= 1.25 * fast.secs, (s, a)
+    rough, best = estimate.outlook(5, 1), estimate.outlook(1, 5)
+    assert (rough.time, rough.accuracy, rough.tokens) == (1, 1, 1)
+    assert (best.time, best.accuracy, best.tokens) == (5, 5, 5)
+    assert best.total_tokens > 20 * rough.total_tokens and best.secs > 5 * rough.secs
+    assert "accuracy: " in estimate.line(rough)
 
 
 def test_eval_summary():

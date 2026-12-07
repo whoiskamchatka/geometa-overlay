@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from .base import Provider, ProviderError, Usage, parse_json
+from .base import Provider, ProviderError, Usage, image_list, parse_json
 
 ALIASES = {"sonnet": "claude-sonnet-5-5", "opus": "claude-opus-5-5", "haiku": "claude-haiku-5-5"}
 # models that accept the server-side fallback parameter
@@ -39,7 +39,7 @@ class AnthropicProvider(Provider):
             client = anthropic.AsyncAnthropic(api_key=key) if key else anthropic.AsyncAnthropic()
         self.client = client
 
-    def request(self, image_b64: str, text: str) -> dict:
+    def request(self, image_b64: str | list[str], text: str) -> dict:
         output_config: dict = {"format": {"type": "json_schema", "schema": self.schema}}
         if self.stage.effort:
             output_config["effort"] = self.stage.effort
@@ -48,7 +48,8 @@ class AnthropicProvider(Provider):
             "max_tokens": self.stage.max_tokens,
             "system": [{"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}],
             "messages": [{"role": "user", "content": [
-                {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": image_b64}},
+                *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b}}
+                  for b in image_list(image_b64)),
                 {"type": "text", "text": text},
             ]}],
             "output_config": output_config,
@@ -59,7 +60,7 @@ class AnthropicProvider(Provider):
                 req["thinking"] = t
         return req
 
-    async def _ask(self, image_b64: str, text: str) -> tuple[dict, Usage]:
+    async def _ask(self, image_b64: str | list[str], text: str) -> tuple[dict, Usage]:
         req = self.request(image_b64, text)
         try:
             if self.profile.fallbacks and self.model.startswith(FALLBACK_MODELS):

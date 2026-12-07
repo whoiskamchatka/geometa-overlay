@@ -1,142 +1,128 @@
-# GeoMeta Overlay settings.
-# Copy this file to config.toml (or run `geometa init-config`) and edit.
-# Anything you leave out keeps its default. API keys go into environment variables or a
-# .env file next to config.toml (see .env.example), never into this file.
-
-# ------------------------------------------------------------------ what to find
-
-# country — country only (one model call, fastest)
-# region  — country + region (state / province)
-# city    — country, region and the nearest city or town
-level = "city"
-
-# Two sliders, 1..5 each. Tokens are the price of the combination, not a setting:
-#   fast + rough      -> small model, one call: cheap
-#   fast + accurate   -> several answers at once (votes), strong model: many tokens
-#   slow + accurate   -> a second look only on hard frames: accurate and economical
-# `geometa estimate` shows time / accuracy / tokens for every position,
-# `geometa calibrate` measures them with your models. Ctrl+F8 opens the settings window.
-speed = 3        # 1 slowest .. 5 fastest
-accuracy = 3     # 1 rough .. 5 maximum
-
-# Where to put the main dot. "probable" = the most likely place.
-point_strategy = "probable"
-
-# Optional: pick one of the [presets.*] below.
-# preset = "fast_country"
-
-# ------------------------------------------------------------------ models
-
-# Stage 1 "eyes": reports the visible features from the catalog.
-# Stage 2 "locate": puts the photo on the map.
+# GeoMeta Overlay settings
 #
-# provider: claude_code (your Claude subscription, no key) | anthropic | openai |
-#           openrouter | gemini | groq | ollama | lmstudio | any [providers.<name>] below
-# model:    claude_code -> sonnet | opus | haiku
-#           anthropic   -> claude-sonnet-5-5 | claude-opus-5-5 | claude-haiku-5-5
-#                          (sonnet / opus / haiku also work)
-#           others      -> the provider's own model id (must accept images)
-# effort:   low | medium | high (Claude); for OpenAI-compatible providers it is only sent
-#           when the provider has send_effort = true
-# thinking: auto | off ("off" turns extended thinking off where the model allows it)
-# fast_model / strong_model: what the sliders switch to at the ends of the scale.
-#           Defaults: claude_code haiku / opus, anthropic claude-haiku-5-5 / claude-opus-5-5;
-#           other providers keep `model` unless you set them.
-[eyes]
+# Everything here is optional: delete a line and the default is used.
+# API keys never go into this file: they go into the .env file in the same folder.
+
+
+# ============================================================ Mode and the two sliders
+
+# Meta only: answer only from the meta catalog (country + metas, no AI guess, no map dot).
+# The photo is always checked in detail, zoomed parts included; the sliders below do not apply.
+meta_only = false
+
+# Normal mode: country, region, nearest town and a dot on the map. The metas are checked in
+# both modes; the higher the accuracy, the closer the look (zoomed centre, far distance).
+
+# How fast:      1 = slowest (~20 s) ... 5 = fastest (~2.5 s)
+#                more rounds one after another, and thinking hard at 1-2
+speed = 3
+
+# How accurate:  1 = rough (~4k tokens) ... 5 = maximum (~190k tokens)
+#                a bigger model, the meta catalog and more looks at the photo
+accuracy = 3
+
+# Fast AND accurate is possible, it just uses many tokens.
+# In the running app, Ctrl+F8 opens a window with both sliders and shows time, accuracy and
+# tokens in green / yellow / red.  In the console:  geometa sliders
+
+
+# ============================================================ Which AI
+
+# provider     what you need                       model examples
+# -----------  ----------------------------------  ----------------------------------
+# claude_code  a Claude subscription + Claude Code  sonnet, opus, haiku
+# anthropic    ANTHROPIC_API_KEY in .env            claude-sonnet-5-5, claude-haiku-5-5
+# openai       OPENAI_API_KEY in .env               any model that accepts images
+# gemini       GEMINI_API_KEY in .env               any model that accepts images
+# openrouter   OPENROUTER_API_KEY in .env           any model that accepts images
+# groq         GROQ_API_KEY in .env                 any model that accepts images
+# ollama       Ollama running on this computer      any model that accepts images
+# lmstudio     LM Studio running on this computer   any model that accepts images
+
 provider = "claude_code"
 model = "sonnet"
-effort = "low"
+effort = "low"        # low, medium or high (Claude models)
 
-[locate]
-provider = "claude_code"
-model = "sonnet"
-effort = "low"
+# API key: open the .env file in this folder (`geometa init-config` creates it) and
+# paste your key after the = of your provider, for example:
+#     ANTHROPIC_API_KEY=sk-ant-...
+#     OPENAI_API_KEY=sk-...
+# claude_code, ollama and lmstudio need no key.
+# `geometa config` shows whether the key was found.
 
-# ------------------------------------------------------------------ providers
-# Built-in profiles already exist for every provider listed above. Override a field or
-# add your own OpenAI-compatible endpoint:
-#
-# [providers.ollama]
-# base_url = "http://192.168.1.10:11434/v1"
-#
-# [providers.my_server]
-# type = "openai_compat"              # claude_code | anthropic | openai_compat
-# base_url = "http://localhost:8000/v1"
-# api_key_env = "MY_SERVER_KEY"       # name of the environment variable, "" = no key
-# response_format = "json_object"     # json_schema | json_object | none
-# max_tokens_param = "max_tokens"     # OpenAI's newest models want "max_completion_tokens"
-# send_effort = false                 # send `reasoning_effort` (reasoning models only)
-#
-# [providers.anthropic]
-# fallbacks = true                    # on a policy decline, retry on a fallback model
 
-# ------------------------------------------------------------------ presets
-# A preset overrides any setting above. Select it with `preset = "..."` or `--preset`.
+# ============================================================ Hotkeys
 
-[presets.fast_country]
-level = "country"
+[hotkeys]
+analyze = "F8"           # analyze the screen
+hide = "F9"              # hide the overlay
+settings = "Ctrl+F8"     # meta only, speed and accuracy
+quit = "Ctrl+Shift+F8"
+
+
+# ============================================================ Overlay
+
+[overlay]
+seconds = 25     # hide the result after this many seconds
+alpha = 0.97     # 1 = solid, lower = see-through
+
+
+# ============================================================ Presets
+# Saved combinations. Use one with:  geometa run --preset careful
+
+[presets.quick]
 speed = 5
 accuracy = 2
 
-[presets.careful_city]
-level = "city"
+[presets.careful]
 speed = 2
 accuracy = 5
 
-[presets.city_api]
-level = "city"
-eyes = { provider = "anthropic", model = "claude-sonnet-5-5", effort = "low" }
-locate = { provider = "anthropic", model = "claude-sonnet-5-5", effort = "low" }
+[presets.api]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
 
-# ------------------------------------------------------------------ hotkeys
-# F1..F24, letters, digits, Pause, Insert, Home, End, PageUp, PageDown, Delete, ScrollLock,
-# with Ctrl / Shift / Alt / Win modifiers.
-[hotkeys]
-analyze = "F8"
-hide = "F9"
-settings = "Ctrl+F8"
-quit = "Ctrl+Shift+F8"
 
-# ------------------------------------------------------------------ screen capture
-[capture]
-# "monitor" — the whole screen the active window is on; "window" — the active window only
-mode = "monitor"
-# If the window title contains one of these words, the browser bar and the Maps UI are
-# blacked out so the AI cannot read the address or the coordinates in the URL.
-window_title_keywords = ["Google Maps", "Google Карты", "Карты Google", "Google Mapy"]
-# Tabs + address bar height, in pixels at 100% Windows scaling (multiplied by the scale).
-# Browser fullscreen (F11) is detected automatically.
-browser_bar = 125
-# Save data/last_shot.jpg — exactly what the AI sees.
-save_last_shot = true
+# ============================================================ Advanced
+# You rarely need anything below. Remove the # in front of a line to use it.
 
-# Areas measured from the corners of the Google Maps page (below the browser bar),
-# pixels at 100% scaling. width = "full" means the full page width.
-[[capture.masks]]   # Street View address card
-corner = "top-left"
-width = 460
-height = 160
+# --- A different AI for each step
+# The analysis has two steps: "eyes" finds the clues, "locate" puts the dot on the map.
+# Each can use its own provider, model and effort.
+#
+# [eyes]
+# model = "haiku"
+#
+# [locate]
+# model = "opus"
+#
+# The sliders switch to a faster or a stronger model at the ends of the scale. Defaults:
+# haiku / opus (claude_code), claude-haiku-5-5 / claude-opus-5-5 (anthropic). Other
+# providers keep the same model unless you set these in [eyes] and [locate]:
+# fast_model = "..."
+# strong_model = "..."
 
-[[capture.masks]]   # minimap
-corner = "bottom-left"
-width = 360
-height = 260
+# --- Your own server, or a change to a built-in provider
+#
+# [providers.ollama]
+# base_url = "http://192.168.1.10:11434/v1"      # Ollama on another computer
+#
+# [providers.my_server]
+# type = "openai_compat"                # any OpenAI-compatible API
+# base_url = "http://localhost:8000/v1"
+# api_key_env = "MY_SERVER_KEY"         # name of the key in .env; "" = no key
+# response_format = "json_object"       # json_schema, json_object or none
+# max_tokens_param = "max_tokens"       # newest OpenAI models want "max_completion_tokens"
+# send_effort = false                   # send the effort (reasoning models only)
 
-[[capture.masks]]   # compass, zoom, buttons
-corner = "bottom-right"
-width = 120
-height = 340
+# --- Screen capture
+# The whole screen is sent as it is; the AI is told to ignore browser tabs, the address
+# bar and the Google Maps controls and to look only at the street-level photo.
+#
+# [capture]
+# mode = "monitor"          # "monitor" = whole screen, "window" = active window only
+# save_last_shot = true     # save data/last_shot.jpg: exactly what the AI sees
 
-[[capture.masks]]   # bottom strip: capture date, copyright
-corner = "bottom-left"
-width = "full"
-height = 32
-
-# ------------------------------------------------------------------ overlay
-[overlay]
-seconds = 25     # hide the result after this many seconds
-alpha = 0.97     # lower = more see-through
-
-# ------------------------------------------------------------------ paths
-[paths]
-data_dir = "data"   # relative to this file
+# --- Where downloaded data is kept (relative to this file)
+# [paths]
+# data_dir = "data"

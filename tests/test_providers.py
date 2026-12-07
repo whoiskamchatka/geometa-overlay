@@ -106,6 +106,19 @@ def test_openai_json_schema(tmp_path):
     assert kw["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
 
 
+def test_several_images_in_one_request(tmp_path):
+    client = FakeOpenAI()
+    p = OpenAICompatProvider(StageSettings("openai", "gpt-x", "low"), profile("openai"), "SYS", SCHEMA, tmp_path,
+                             client=client)
+    asyncio.run(p.ask(["QUJD", "REVG", "R0hJ"], "hi"))
+    parts = client.calls[0]["messages"][1]["content"]
+    assert [x["type"] for x in parts] == ["text", "image_url", "image_url", "image_url"]
+    a = FakeAnthropic(anthropic_response())
+    req = AnthropicProvider(StageSettings("anthropic", "sonnet", "low"), profile("anthropic"), "S", SCHEMA,
+                            tmp_path, client=a).request(["QUJD", "REVG"], "hi")
+    assert [x["type"] for x in req["messages"][0]["content"]] == ["image", "image", "text"]
+
+
 def test_openai_json_object_and_effort(tmp_path):
     client = FakeOpenAI(content="```json\n{\"a\": 3}\n```")
     prof = profile("ollama")

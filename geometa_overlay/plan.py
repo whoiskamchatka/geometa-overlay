@@ -1,21 +1,41 @@
-"""Speed and accuracy sliders -> what the analyzer actually does for one screenshot.
+"""Speed and accuracy sliders (or "meta only") -> what the analyzer does for one screenshot.
 
-Two independent sliders, 1..5 each. Tokens are not a slider: they are the price of the chosen
-combination, shown next to it (see estimate.py).
+Two modes:
 
-                 accuracy low                    accuracy high
-  speed high     small model, one call: cheap    strong model, several answers at once
-                                                 (voting): fast and accurate, many tokens
-  speed low      one cheap pass                  a second look only on hard frames:
-                                                 accurate and economical, slower
+  normal     the AI may use everything it knows: country, region, nearest town, a dot on the
+             map. The sliders decide how much work goes into it.
+  meta only  the answer comes only from the meta catalog (data/features.json): country and the
+             metas behind it, no region, town or dot. The sliders do not apply: the photo is
+             always inspected in detail, zoomed parts included.
 
-What the sliders turn:
-  - image size sent to the model;
-  - model tier per stage (fast / base / strong; base = the model from config.toml);
-  - effort of the locate stage;
-  - stages one after another (the locator gets the meta hint) or at the same time;
-  - votes: several locate calls at once, each looking at the photo differently, merged;
-  - refine: a second, closer look when the answer is unsure (or always).
+The metas are inspected in both modes. Every map-spot answer starts with a checklist (Google
+car, road and lines, bollards, poles, signs and plates, language, sun and shadows, landscape)
+that has to mention even small, far or blurry things. The higher the accuracy, the closer it
+looks: zoomed parts of the screenshot ("center", "far" = the distance around the horizon,
+"left", "right") get their own passes.
+
+  accuracy = how much work and which model: tokens grow fast with it
+    1  small model, one look at a small picture, quick checklist             ~4k tokens
+    2  main model, whole photo + the zoomed centre                           ~10k
+    3  main model, the meta catalog + whole photo + zoomed centre            ~45k
+    4  main model, the catalog on whole + centre + far, four looks           ~110k
+    5  strong model, the catalog on five parts, six looks                    ~190k
+
+  speed = how many rounds one after another and how long the model may think: time grows
+    5  one round, everything at the same time                                      ~2.5 s
+    4  two rounds: the catalog first, its hint goes to the map spot                 ~3.5 s
+    3  three rounds: + a second, closer look at the answer                          ~8 s
+    2  three rounds, the model thinks hard                                          ~13 s
+    1  four rounds (two second looks), thinks hard                                  ~20 s
+  Measured with Claude Code; a lighter thinking setting made no difference there, so the
+  steps are rounds, and "thinks hard" only on the slow end.
+  Without the catalog (accuracy 1-2) the rounds after the first are second looks.
+
+Through Claude Code a round costs about the same time with any model, so the model sits on
+the accuracy slider and the speed slider decides how many rounds and how much thinking.
+The catalog is ~30k tokens on its own, so it only comes in from accuracy 3. Looks run at the
+same time, so more looks cost tokens much more than time. Tokens are not a slider: they are
+the price of the combination, shown next to it (see estimate.py).
 """
 from __future__ import annotations
 
@@ -27,37 +47,79 @@ ACCURACY_NAMES = {1: "rough", 2: "light", 3: "normal", 4: "careful", 5: "maximum
 LEGACY_SPEED = {"eco": 2, "balanced": 3, "fast": 4, "max": 5}
 TIERS = ("fast", "base", "strong")
 
+# accuracy -> (model tier, catalog passes, map-spot looks, image side px)
+#   views: "full" whole screenshot, "text" whole one reading text first, "center" zoomed
+#          centre, "far" strongly zoomed distance around the horizon, "left" / "right" halves
+ACCURACY = {
+    1: ("fast", (), ("full",), 768),
+    2: ("base", (), ("full", "center"), 1568),
+    3: ("base", ("full",), ("full", "center"), 1568),
+    4: ("base", ("full", "center", "far"), ("full", "text", "center", "far"), 1568),
+    5: ("strong", ("full", "center", "far", "left", "right"),
+        ("full", "text", "center", "far", "left", "right"), 1568),
+}
+
+# meta only: every part of the screenshot as an image of ONE catalog request (the ~30k-token
+# catalog is sent once, not once per part: ~40k tokens instead of ~150k)
+META_ONLY_VIEWS = ("full", "center", "far", "left", "right")
+
+# speed -> (rounds one after another, how much the map-spot model thinks)
+SPEED = {
+    5: (1, "low"),
+    4: (2, "low"),
+    3: (3, "low"),
+    2: (3, "high"),
+    1: (4, "high"),
+}
+
+MODEL_TEXT = {"fast": "small model", "base": "main model", "strong": "strong model"}
+EFFORT_TEXT = {"low": "", "medium": ", thinks a little", "high": ", thinks hard"}
+
 
 @dataclass(frozen=True)
 class Plan:
-    level: str
     speed: int
     accuracy: int
-    locate: bool            # run the locate stage (always on region/city)
-    parallel: bool          # eyes and locate at the same time; the locator gets no hint
-    image_side: int         # longest side of the image sent to the models, px
-    eyes_tier: str
-    locate_tier: str
-    locate_effort: str | None   # None = the effort from config.toml
-    votes: int              # locate calls at once, merged into one answer
-    refine: str             # "never" | "unsure" | "always"
-    unsure_below: float     # refine when the final confidence is below this
-    refine_tier: str
+    eyes_looks: tuple[str, ...]  # catalog checklist passes; () = no catalog at all
+    looks: tuple[str, ...]       # map-spot answers at the same time, merged into one; () = none
+    image_side: int              # longest side of the image sent to the models, px
+    tier: str                    # model tier for the map spot (and the second look)
+    effort: str                  # how long the map-spot model may think
+    parallel: bool               # one round: catalog and spot at the same time (no hint for the spot)
+    brief: bool                  # one spot and one clue per answer
+    second_looks: int            # closer looks after the first answer, each with the last answer as a hint
+    meta_only: bool = False      # the answer comes only from the meta catalog
+    eyes_together: bool = False  # all catalog parts as images of one request: the catalog is sent once
+
+    # the checklist is pattern matching on a 30k-token catalog: the small model is slow and
+    # sloppy with it and the strong one is not worth its time, so it is always the main model
+    eyes_tier = "base"
+
+    @property
+    def eyes(self) -> bool:
+        return bool(self.eyes_looks)
+
+    @property
+    def votes(self) -> int:
+        return len(self.looks)
 
     @property
     def summary(self) -> str:
-        parts = [f"image {self.image_side}px", f"eyes {self.eyes_tier}"]
-        if self.locate:
-            mode = "at once" if self.parallel else "after eyes"
-            parts.append(f"locate {self.locate_tier} {mode}")
-            if self.locate_effort:
-                parts.append(f"effort {self.locate_effort}")
-            if self.votes > 1:
-                parts.append(f"{self.votes} votes")
-            if self.refine == "always":
-                parts.append(f"second look ({self.refine_tier}) always")
-            elif self.refine == "unsure":
-                parts.append(f"second look ({self.refine_tier}) below {self.unsure_below:.0%}")
+        if self.meta_only:
+            return (f"meta only: one catalog pass over {len(self.eyes_looks)} parts of the screenshot "
+                    f"({', '.join(self.eyes_looks)}) together; country and metas, no AI guess, no dot")
+        parts = [MODEL_TEXT[self.tier] + EFFORT_TEXT[self.effort]]
+        parts.append(f"meta catalog on {', '.join(self.eyes_looks)}" if self.eyes else "quick meta checklist")
+        n = self.votes
+        parts.append(f"{n} look{'s' if n > 1 else ''} at the photo"
+                     + (f" ({', '.join(self.looks)})" if n > 1 else ""))
+        parts.append(f"image {self.image_side}px")
+        if self.eyes:
+            parts.append("all at once" if self.parallel else "catalog first, then the spot")
+        if self.brief:
+            parts.append("one spot")
+        if self.second_looks:
+            parts.append("then a second look" if self.second_looks == 1 else f"then {self.second_looks} more looks")
         return ", ".join(parts)
 
 
@@ -75,40 +137,17 @@ def scale_value(name: str, value) -> int:
     return value
 
 
-def make_plan(level: str, speed: int, accuracy: int) -> Plan:
-    s, a = speed, accuracy
-    # On the country level a locate pass is only worth its tokens when accuracy matters:
-    # the map spot catches meta-scan mistakes between neighbours.
-    locate = level != "country" or a >= 4
-    parallel = locate and s >= 4
-
-    image_side = {1: 1024, 2: 1280}.get(a, 1568)
-    if s == 5 and a <= 3:
-        image_side = min(image_side, 1280)
-
-    # the fastest position avoids slower models unless the user asks for top accuracy
-    eyes_tier = "fast" if a == 1 or (s == 5 and a <= 3) else "base"
-    locate_tier = "fast" if a == 1 else "strong" if a == 5 and s <= 4 else "base"
-    # more thinking costs time: only when the user is ready to wait
-    locate_effort = "medium" if a >= 4 and s <= 2 else None
-
-    # Fast and accurate: several answers at once instead of one after another.
-    votes = 1
-    if parallel and a >= 4:
-        votes = 2 if a == 4 else 3
-
-    # Slower: a second look on hard frames. The slower and the more accurate, the more frames
-    # count as hard; at the very top every frame gets one.
-    if not locate or s >= 4 or a == 1:
-        refine, unsure_below = "never", 0.0
-    elif a == 5 and s == 1:
-        refine, unsure_below = "always", 1.0
-    else:
-        refine = "unsure"
-        unsure_below = round(min(max({2: 0.2, 3: 0.3, 4: 0.45, 5: 0.6}[a] + (3 - s) * 0.1, 0.2), 0.9), 2)
-    refine_tier = "strong" if a >= 4 else "base"
-
-    return Plan(level=level, speed=s, accuracy=a, locate=locate, parallel=parallel,
-                image_side=image_side, eyes_tier=eyes_tier, locate_tier=locate_tier,
-                locate_effort=locate_effort, votes=votes, refine=refine,
-                unsure_below=unsure_below, refine_tier=refine_tier)
+def make_plan(speed: int, accuracy: int, meta_only: bool = False) -> Plan:
+    if meta_only:  # the sliders do not apply
+        return Plan(speed=speed, accuracy=accuracy, eyes_looks=META_ONLY_VIEWS, looks=(), image_side=1568,
+                    tier="base", effort="low", parallel=True, brief=False, second_looks=0, meta_only=True,
+                    eyes_together=True)
+    tier, eyes_looks, looks, side = ACCURACY[accuracy]
+    rounds, effort = SPEED[speed]
+    # round 1: the catalog (or, without it, the map spot); round 2: the map spot with the
+    # catalog's hint; every round after that is a closer second look at the last answer
+    parallel = rounds == 1
+    second = rounds - (2 if eyes_looks else 1)
+    return Plan(speed=speed, accuracy=accuracy, eyes_looks=eyes_looks, looks=looks, image_side=side,
+                tier=tier, effort=effort, parallel=parallel, brief=accuracy == 1,
+                second_looks=max(second, 0))

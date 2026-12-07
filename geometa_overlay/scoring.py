@@ -2,11 +2,12 @@
 
 Logic:
   1. Hard filters (driving side, non-Latin script) — a big penalty for every country that
-     does not match (not zero, so one AI mistake does not kill the answer).
+     does not match (not zero, so one AI mistake does not kill the answer). The sun (only read
+     with a visible compass) gives a smaller penalty to the other hemisphere.
   2. Every detected feature adds points to its countries:
         weight = reliability * certainty * log(N / number_of_countries_with_this_feature)
      A feature unique to one country weighs a lot, one shared by 6 countries — little.
-  3. The AI's own overall guess — a small bonus.
+  3. The AI's own overall guess — a small bonus (left out in the "meta only" mode).
   4. softmax -> percentages.
 """
 import json
@@ -14,12 +15,13 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .countries import COUNTRIES, LEFT_DRIVING, SCRIPTS
+from .countries import COUNTRIES, LEFT_DRIVING, NORTHERN, SCRIPTS, SOUTHERN
 
 RELIABILITY = {"strong": 1.0, "medium": 0.6, "weak": 0.3}
 CERTAINTY = {"high": 1.0, "low": 0.5}
 DRIVING_PENALTY = 4.0
 SCRIPT_PENALTY = 5.0
+HEMISPHERE_PENALTY = 2.0   # weaker: the tropics see the sun on both sides over a year
 GUESS_BONUS = 2.5
 # How much to stretch the scores before softmax. Higher -> more confident percentages.
 # Without it ~100 countries with no evidence eat the probability and the right answer shows as 4%.
@@ -59,8 +61,10 @@ class Verdict:
         return self.top[0][1]
 
 
-def score(seen: dict, features: dict[str, dict]) -> Verdict:
-    """seen — JSON from the eyes stage (see analyzer.SCHEMA); features — load_features()."""
+def score(seen: dict, features: dict[str, dict], use_guess: bool = True) -> Verdict:
+    """seen — JSON from the eyes stage (see analyzer.SCHEMA); features — load_features().
+
+    use_guess=False: only metas count, not the AI's overall impression."""
     s = {c: 0.0 for c in COUNTRIES}
     ev: list[Evidence] = []
     n = len(COUNTRIES)
@@ -82,6 +86,14 @@ def score(seen: dict, features: dict[str, dict]) -> Verdict:
                 s[c] -= SCRIPT_PENALTY
         ev.append(Evidence(f"script: {script}", sorted(ok), 0))
 
+    # the sun is in the north when seen from the southern hemisphere, and the other way round
+    hemisphere = {"north": "southern", "south": "northern"}.get(seen.get("sun", "unknown"))
+    if hemisphere:
+        wrong = NORTHERN if hemisphere == "southern" else SOUTHERN
+        for c in wrong:
+            s[c] -= HEMISPHERE_PENALTY
+        ev.append(Evidence(f"sun to the {seen['sun']}: {hemisphere} hemisphere", [], 0))
+
     for hit in seen.get("features", []):
         f = features.get(hit.get("id"))
         if not f:
@@ -92,7 +104,7 @@ def score(seen: dict, features: dict[str, dict]) -> Verdict:
             s[c] += pts
         ev.append(Evidence(f["look_for"], f["countries"], round(pts, 2)))
 
-    guess = seen.get("guess")
+    guess = seen.get("guess") if use_guess else None
     if guess in s:
         s[guess] += GUESS_BONUS
         ev.append(Evidence("overall look of the scene (AI impression)", [guess], GUESS_BONUS))

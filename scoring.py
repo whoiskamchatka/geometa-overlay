@@ -1,0 +1,102 @@
+"""The brain: turns what the AI saw into country probabilities, deterministically.
+
+Logic:
+  1. Hard filters (driving side, non-Latin script) — a big penalty for every country that
+     does not match (not zero, so one AI mistake does not kill the answer).
+  2. Every detected feature adds points to its countries:
+        weight = reliability * certainty * log(N / number_of_countries_with_this_feature)
+     A feature unique to one country weighs a lot, one shared by 6 countries — little.
+  3. The AI's own overall guess — a small bonus.
+  4. softmax -> percentages.
+"""
+import json
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from countries import COUNTRIES, LEFT_DRIVING, SCRIPTS
+
+DATA = Path(__file__).parent / "data"
+
+RELIABILITY = {"strong": 1.0, "medium": 0.6, "weak": 0.3}
+CERTAINTY = {"high": 1.0, "low": 0.5}
+DRIVING_PENALTY = 4.0
+SCRIPT_PENALTY = 5.0
+GUESS_BONUS = 2.5
+# How much to stretch the scores before softmax. Higher -> more confident percentages.
+# Without it ~100 countries with no evidence eat the probability and the right answer shows as 4%.
+# Tune it with eval.py on real screenshots.
+SCALE = 1.5
+
+_features = {f["id"]: f for f in json.loads((DATA / "features.json").read_text(encoding="utf-8"))["features"]}
+
+
+def features() -> dict[str, dict]:
+    return _features
+
+
+@dataclass
+class Evidence:
+    text: str
+    countries: list[str]
+    points: float
+
+
+@dataclass
+class Verdict:
+    top: list[tuple[str, float]]          # [(country, probability 0..1)] top 5
+    evidence: list[Evidence] = field(default_factory=list)
+
+    @property
+    def country(self) -> str:
+        return self.top[0][0]
+
+    @property
+    def confidence(self) -> float:
+        return self.top[0][1]
+
+
+def score(seen: dict) -> Verdict:
+    """seen — JSON from the eyes stage (see analyzer.SCHEMA)."""
+    s = {c: 0.0 for c in COUNTRIES}
+    ev: list[Evidence] = []
+    n = len(COUNTRIES)
+
+    side = seen.get("driving_side", "unknown")
+    if side in ("left", "right"):
+        ok = LEFT_DRIVING if side == "left" else set(COUNTRIES) - LEFT_DRIVING
+        for c in COUNTRIES:
+            if c not in ok:
+                s[c] -= DRIVING_PENALTY
+        ev.append(Evidence(f"{side}-hand traffic", [], 0))
+
+    for script in seen.get("scripts", []):
+        if script not in SCRIPTS:
+            continue
+        ok = SCRIPTS[script]
+        for c in COUNTRIES:
+            if c not in ok:
+                s[c] -= SCRIPT_PENALTY
+        ev.append(Evidence(f"script: {script}", sorted(ok), 0))
+
+    for hit in seen.get("features", []):
+        f = _features.get(hit.get("id"))
+        if not f:
+            continue
+        k = len(f["countries"])
+        pts = RELIABILITY[f["reliability"]] * CERTAINTY.get(hit.get("certainty"), 0.5) * math.log(n / k)
+        for c in f["countries"]:
+            s[c] += pts
+        ev.append(Evidence(f["look_for"], f["countries"], round(pts, 2)))
+
+    guess = seen.get("guess")
+    if guess in s:
+        s[guess] += GUESS_BONUS
+        ev.append(Evidence("overall look of the scene (AI impression)", [guess], GUESS_BONUS))
+
+    mx = max(s.values())
+    exp = {c: math.exp(SCALE * (v - mx)) for c, v in s.items()}
+    total = sum(exp.values())
+    top = sorted(((c, e / total) for c, e in exp.items()), key=lambda x: -x[1])[:5]
+    ev.sort(key=lambda e: -e.points)
+    return Verdict(top=top, evidence=ev)

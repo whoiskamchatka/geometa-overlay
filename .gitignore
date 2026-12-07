@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+
+# Downloaded / built locally by each user — never committed.
+# See README ("Getting the data") and SOURCES_AUDIT.md.
+# python scraper.py
+data/metas.json
+data/img/
+# python build_features.py
+data/features.json
+data/features_raw/
+# python build_maps.py (downloads Natural Earth)
+data/ne_50m_admin_0_countries.geojson
+
+# Generated at runtime
+data/last_shot.jpg
+data/system_prompt.md
+data/*.txt
+
+# Your eval screenshots and results (private)
+eval/
+data/eval_*.json

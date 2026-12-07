@@ -1,0 +1,5 @@
+claude-agent-sdk
+mss
+pillow
+requests
+beautifulsoup4

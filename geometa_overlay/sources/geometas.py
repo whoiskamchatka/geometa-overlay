@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -107,13 +108,21 @@ def scrape(data_dir: Path, images: bool = False, delay: float = 1.0) -> Path:
     print(f"geometas: {len(metas)} metas -> {path}")
 
     if images:
-        new = 0
+        new = reused = 0
         for i, m in enumerate(metas, 1):
+            dest = out_dir / "img" / f"{m['id']}.jpg"
+            legacy = data_dir / "img" / f"{m['id']}.jpg"
+            if not dest.exists() and legacy.exists():  # already downloaded by an older version
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(legacy, dest)
+                reused += 1
+                continue
             try:
-                new += fetch.download(m["image_url"], out_dir / "img" / f"{m['id']}.jpg")
+                new += fetch.download(m["image_url"], dest)
             except Exception as e:
                 print(f"  ! img {m['id']}: {e}")
             if i % 50 == 0:
                 print(f"  images: {i}/{len(metas)}")
-        print(f"geometas: {new} new images -> {out_dir / 'img'}")
+        print(f"geometas: {new} new images" + (f", {reused} copied from {data_dir / 'img'}" if reused else "")
+              + f" -> {out_dir / 'img'}")
     return path

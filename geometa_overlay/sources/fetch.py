@@ -1,7 +1,10 @@
 """A polite HTTP client for the data adapters.
 
 Rules:
-  - robots.txt is checked before every request; a disallowed URL is never fetched;
+  - robots.txt is checked before every request; a disallowed URL is never fetched.
+    Missing robots.txt follows RFC 9309: a 4xx answer (no file, or a storage bucket that
+    answers 403 for any unknown key) means no restrictions; 429, 5xx or no answer at all
+    means "assume everything is disallowed";
   - one request at a time per site, with a pause between requests;
   - an honest User-Agent;
   - a disk cache with ETag / Last-Modified: a second run downloads only what changed;
@@ -49,14 +52,14 @@ class PoliteFetcher:
             rp = urllib.robotparser.RobotFileParser()
             try:
                 r = self.session.get(base + "/robots.txt", timeout=self.timeout)
-                if r.status_code in (401, 403):
-                    rp.disallow_all = True
+                if r.status_code == 429 or r.status_code >= 500:
+                    rp.disallow_all = True   # unreachable: assume everything is disallowed
                 elif r.status_code >= 400:
-                    rp.allow_all = True  # no robots.txt = no restrictions
+                    rp.allow_all = True      # unavailable (RFC 9309, 2.3.1.3): no restrictions
                 else:
                     rp.parse(r.text.splitlines())
             except requests.RequestException:
-                rp.allow_all = True
+                rp.disallow_all = True
             self._robots[base] = rp
         return self._robots[base]
 

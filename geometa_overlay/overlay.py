@@ -7,9 +7,9 @@ import tkinter as tk
 
 from PIL import ImageTk
 
-import config
-import country_map
-from analyzer import Final, place_line
+from . import country_map
+from .analyzer import Final, place_line
+from .settings import OverlaySettings
 
 user32 = ctypes.windll.user32
 GWL_EXSTYLE = -20
@@ -23,11 +23,12 @@ WIDTH = 440
 
 
 class Overlay:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, cfg: OverlaySettings):
         self.root = root
+        self.cfg = cfg
         root.overrideredirect(True)
         root.attributes("-topmost", True)
-        root.attributes("-alpha", config.OVERLAY_ALPHA)
+        root.attributes("-alpha", cfg.alpha)
         root.configure(bg=BG)
         self.frame = tk.Frame(root, bg=BG, padx=16, pady=12, highlightthickness=1,
                               highlightbackground=LINE)
@@ -77,10 +78,10 @@ class Overlay:
     def hide(self):
         self.root.withdraw()
 
-    def show_loading(self, anchor):
+    def show_loading(self, anchor, level: str = "city"):
         self._clear()
         self._label("Analyzing…", 13, ACCENT, bold=True)
-        self._label("reading metas and placing it on the map", 9, DIM)
+        self._label("reading metas" if level == "country" else "reading metas and placing it on the map", 9, DIM)
         self._show_at(anchor, 90)
 
     def show_message(self, text, anchor, seconds=3):
@@ -139,4 +140,4 @@ class Overlay:
             self._label("Metas", 10, ACCENT, bold=True)
             for e in metas:
                 self._label(f"+{e.points:.1f}  {e.text}", 9, FG, pady=(0, 3))
-        self._show_at(anchor, config.OVERLAY_SECONDS)
+        self._show_at(anchor, self.cfg.seconds)

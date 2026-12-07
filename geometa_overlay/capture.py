@@ -7,12 +7,11 @@ from pathlib import Path
 import mss
 from PIL import Image, ImageDraw
 
-import config
+from .settings import CaptureSettings
 
 user32 = ctypes.windll.user32
 dwmapi = ctypes.windll.dwmapi
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
-LAST_SHOT = Path(__file__).parent / "data" / "last_shot.jpg"
 
 
 def set_dpi_aware() -> None:
@@ -48,8 +47,8 @@ def foreground_window() -> Window | None:
     return Window(hwnd, buf.value, r.left, r.top, r.right, r.bottom, scale)
 
 
-def is_google_maps(win: Window) -> bool:
-    return any(k.lower() in win.title.lower() for k in config.WINDOW_TITLE_KEYWORDS)
+def is_google_maps(win: Window, keywords: list[str]) -> bool:
+    return any(k.lower() in win.title.lower() for k in keywords)
 
 
 def _monitor_of(win: Window, sct) -> dict:
@@ -68,21 +67,24 @@ def _is_fullscreen(win: Window, mon: dict) -> bool:
             and abs(win.bottom - (mon["top"] + mon["height"])) <= 2)
 
 
-def mask_page(img: Image.Image, page: tuple[int, int, int, int], scale: float) -> None:
+def mask_page(img: Image.Image, page: tuple[int, int, int, int], scale: float, cfg: CaptureSettings) -> None:
     """Blacks out the Google Maps UI; page is the page rectangle in image coordinates."""
     px0, py0, px1, py1 = page
     W, H = px1 - px0, py1 - py0
     d = ImageDraw.Draw(img)
-    for corner, x, y, w, h in config.MASKS:
-        w = W if w is None else int(w * scale)
-        h, x, y = int(h * scale), int(x * scale), int(y * scale)
-        x0 = px0 + (x if "left" in corner else W - x - w)
-        y0 = py0 + (y if "top" in corner else H - y - h)
+    for m in cfg.masks:
+        w = W if m.width is None else int(m.width * scale)
+        h, x, y = int(m.height * scale), int(m.x * scale), int(m.y * scale)
+        x0 = px0 + (x if "left" in m.corner else W - x - w)
+        y0 = py0 + (y if "top" in m.corner else H - y - h)
         d.rectangle((x0, y0, x0 + w, y0 + h), fill="black")
 
 
-def capture() -> tuple[Image.Image, Window]:
-    """Captures the screen in any window. The UI is blacked out only in Google Maps."""
+def capture(cfg: CaptureSettings, last_shot: Path | None = None) -> tuple[Image.Image, Window]:
+    """Captures the screen in any window. The UI is blacked out only in Google Maps.
+
+    last_shot: where to save exactly what the AI sees (if cfg.save_last_shot).
+    """
     with mss.MSS() as sct:
         win = foreground_window()
         # focus on the desktop, or on a tiny / hidden helper window -> use the primary monitor,
@@ -92,7 +94,7 @@ def capture() -> tuple[Image.Image, Window]:
             win = Window(0, "", m["left"], m["top"], m["left"] + m["width"], m["top"] + m["height"],
                          win.scale if win else 1.0)
         mon = _monitor_of(win, sct)
-        if config.CAPTURE_MODE == "monitor":
+        if cfg.mode == "monitor":
             region = mon
         else:
             left, top = max(win.left, mon["left"]), max(win.top, mon["top"])
@@ -108,14 +110,15 @@ def capture() -> tuple[Image.Image, Window]:
     wx1 = min(win.right - region["left"], img.width)
     wy1 = min(win.bottom - region["top"], img.height)
     bar = 0
-    if is_google_maps(win):  # hide the address and coordinates only in Google Maps
-        bar = 0 if _is_fullscreen(win, mon) else int(config.BROWSER_BAR * win.scale)
+    if is_google_maps(win, cfg.window_title_keywords):  # hide the address and coordinates only in Google Maps
+        bar = 0 if _is_fullscreen(win, mon) else int(cfg.browser_bar * win.scale)
         if bar:  # tabs and address bar — the URL has coordinates
             ImageDraw.Draw(img).rectangle((wx0, wy0, wx1, wy0 + bar), fill="black")
-        mask_page(img, (wx0, wy0 + bar, wx1, wy1), win.scale)
-    if config.CAPTURE_MODE != "monitor":
+        mask_page(img, (wx0, wy0 + bar, wx1, wy1), win.scale, cfg)
+    if cfg.mode != "monitor":
         img = img.crop((0, bar, img.width, img.height))
 
-    if config.SAVE_LAST_SHOT:
-        img.save(LAST_SHOT, quality=85)
+    if cfg.save_last_shot and last_shot:
+        last_shot.parent.mkdir(parents=True, exist_ok=True)
+        img.save(last_shot, quality=85)
     return img, win

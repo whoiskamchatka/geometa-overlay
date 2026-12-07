@@ -1,5 +1,2 @@
-claude-agent-sdk
-mss
-pillow
-requests
-beautifulsoup4
+# Same as: pip install -e ".[all]"
+-e .[all]

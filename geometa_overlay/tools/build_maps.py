@@ -3,16 +3,14 @@
 Source — Natural Earth 1:50m (public domain):
 https://github.com/nvkelso/natural-earth-vector  (geojson/ne_50m_admin_0_countries.geojson)
 
-    python build_maps.py
+    geometa build-maps
 """
 import json
 import urllib.request
 from pathlib import Path
 
-from countries import COUNTRIES
+from ..countries import COUNTRIES
 
-DATA = Path(__file__).parent / "data"
-SRC = DATA / "ne_50m_admin_0_countries.geojson"
 URL = ("https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/"
        "geojson/ne_50m_admin_0_countries.geojson")
 
@@ -36,11 +34,14 @@ def ring(coords):
     return out
 
 
-def main():
-    if not SRC.exists():
+def run(data_dir: Path) -> None:
+    data_dir.mkdir(parents=True, exist_ok=True)
+    src = data_dir / "ne_50m_admin_0_countries.geojson"
+    out = data_dir / "country_shapes.json"
+    if not src.exists():
         print("Downloading Natural Earth...")
-        urllib.request.urlretrieve(URL, SRC)
-    feats = json.loads(SRC.read_text(encoding="utf-8"))["features"]
+        urllib.request.urlretrieve(URL, src)
+    feats = json.loads(src.read_text(encoding="utf-8"))["features"]
 
     # exact fields first, fallbacks later (otherwise 'United Kingdom' matches South Georgia via SOVEREIGNT)
     index: dict[str, dict] = {}
@@ -73,12 +74,9 @@ def main():
         else:
             missing.append(country)
 
-    (DATA / "country_shapes.json").write_text(json.dumps(shapes, separators=(",", ":")), encoding="utf-8")
-    size = (DATA / "country_shapes.json").stat().st_size / 1e6
+    out.write_text(json.dumps(shapes, separators=(",", ":")), encoding="utf-8")
+    size = out.stat().st_size / 1e6
     print(f"Country maps: {len(shapes)}/{len(COUNTRIES)}, {size:.1f} MB")
     if missing:
         print("No outline (the overlay shows text only):", missing)
 
-
-if __name__ == "__main__":
-    main()

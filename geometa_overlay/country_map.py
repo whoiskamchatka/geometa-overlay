@@ -1,6 +1,7 @@
 """Draws the outline of ONE country with the guess dots. Local, no tokens.
 
-Outlines: data/country_shapes.json (built by build_maps.py from Natural Earth).
+Outlines: resources/country_shapes.json, shipped with the package (Natural Earth, public domain).
+`geometa build-maps` writes a fresh copy to <data_dir>/country_shapes.json, which then wins.
 """
 import json
 import math
@@ -8,8 +9,22 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-SHAPES_FILE = Path(__file__).parent / "data" / "country_shapes.json"
-_shapes = json.loads(SHAPES_FILE.read_text(encoding="utf-8")) if SHAPES_FILE.exists() else {}
+RESOURCE = Path(__file__).parent / "resources" / "country_shapes.json"
+_shapes: dict | None = None
+
+
+def configure(data_dir: Path | None) -> None:
+    """Use <data_dir>/country_shapes.json if it exists, else the packaged outlines."""
+    global _shapes
+    path = data_dir / "country_shapes.json" if data_dir else None
+    path = path if path and path.is_file() else RESOURCE
+    _shapes = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def shapes() -> dict:
+    if _shapes is None:
+        configure(None)
+    return _shapes
 
 BG = "#15171c"
 LAND = "#2b3342"
@@ -20,7 +35,7 @@ SS = 3  # supersampling for anti-aliasing
 
 
 def has_map(country: str) -> bool:
-    return country in _shapes
+    return country in shapes()
 
 
 def _in_ring(lon: float, lat: float, ring) -> bool:
@@ -33,7 +48,7 @@ def _in_ring(lon: float, lat: float, ring) -> bool:
 
 def country_at(lat: float, lon: float) -> str | None:
     """Which country the point lies in (by the outlines). None if at sea / no outline."""
-    for country, polys in _shapes.items():
+    for country, polys in shapes().items():
         for poly in polys:
             outer = poly[0]
             xs = [p[0] for p in outer]
@@ -50,7 +65,7 @@ def _area(ring) -> float:
 
 
 def _prepare(country: str, points: list[tuple[float, float]]):
-    polys = _shapes[country]
+    polys = shapes()[country]
     lons = [p[0] for poly in polys for p in poly[0]]
     # the country crosses the date line (Russia, USA with the Aleutians): shift the west by +360
     shift = max(lons) > 150 and min(lons) < -150
@@ -65,7 +80,7 @@ def _prepare(country: str, points: list[tuple[float, float]]):
 
 def render(country: str, points: list[tuple[float, float]], width: int = 408, max_h: int = 240) -> Image.Image | None:
     """points: [(lat, lon)], the first one is the main guess. None if there is no outline for the country."""
-    if country not in _shapes:
+    if country not in shapes():
         return None
     polys, points = _prepare(country, points)
 

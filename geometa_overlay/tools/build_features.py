@@ -6,23 +6,20 @@ Claude (via Claude Code, on your subscription limits), per meta category:
   - lists the countries and how reliable the feature is.
 
 Usage:
-    python build_features.py              # all categories (finished ones are skipped)
-    python build_features.py Bollards     # rebuild one category only
+    geometa build-features              # all categories (finished ones are skipped)
+    geometa build-features Bollards     # rebuild one category only
 """
 import json
 import re
-import sys
 import time
 from pathlib import Path
 
 import anyio
 from claude_agent_sdk import ClaudeAgentOptions, ResultMessage, query
 
-from countries import COUNTRIES
+from ..countries import COUNTRIES
+from ..sources.geometas import metas_path
 
-ROOT = Path(__file__).parent
-DATA = ROOT / "data"
-RAW = DATA / "features_raw"
 MODEL = "opus"
 EFFORT = "high"
 PARALLEL = 4
@@ -82,8 +79,8 @@ def slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
 
 
-async def build_category(cat: str, metas: list[dict], sem: anyio.Semaphore) -> None:
-    out_file = RAW / f"{slug(cat)}.json"
+async def build_category(cat: str, metas: list[dict], sem: anyio.Semaphore, raw: Path) -> None:
+    out_file = raw / f"{slug(cat)}.json"
     lines = [f"[{m['id']}] ({', '.join(m['countries'])}) {m['text']}" for m in metas]
     prompt = (
         f"Category: {cat}\n\nAllowed countries: {', '.join(COUNTRIES)}\n\n"
@@ -108,12 +105,13 @@ async def build_category(cat: str, metas: list[dict], sem: anyio.Semaphore) -> N
         print(f"ok {cat}: {len(feats)} features in {time.time() - t:.0f} s")
 
 
-def merge(metas: list[dict]) -> None:
-    """Merges data/features_raw/*.json into data/features.json and validates it."""
+def merge(metas: list[dict], data_dir: Path) -> None:
+    """Merges <data_dir>/features_raw/*.json into <data_dir>/features.json and validates it."""
+    raw = data_dir / "features_raw"
     by_cat = {slug(c): c for m in metas for c in m["categories"]}
     meta_ids = {m["id"] for m in metas}
     features, used = [], set()
-    for f in sorted(RAW.glob("*.json")):
+    for f in sorted(raw.glob("*.json")):
         cat = by_cat.get(f.stem, f.stem)
         for feat in json.loads(f.read_text(encoding="utf-8")):
             feat["id"] = f"{f.stem}.{slug(feat['id'])}"
@@ -131,7 +129,7 @@ def merge(metas: list[dict]) -> None:
         if f["id"] in dupes:
             f["id"] += "_" + f["meta_ids"][0][:4] if f["meta_ids"] else ""
 
-    (DATA / "features.json").write_text(
+    (data_dir / "features.json").write_text(
         json.dumps({"features": features}, ensure_ascii=False, indent=1), encoding="utf-8"
     )
     skipped = [m for m in metas if m["id"] not in used]
@@ -142,26 +140,30 @@ def merge(metas: list[dict]) -> None:
             print(f"  - [{m['categories'][0]}] {m['countries'][0]}: {m['text'][:90]}")
 
 
-async def main():
-    metas = json.loads((DATA / "metas.json").read_text(encoding="utf-8"))
-    RAW.mkdir(exist_ok=True)
+async def build(data_dir: Path, only: list[str]) -> None:
+    src = metas_path(data_dir)
+    if not src.is_file():
+        raise SystemExit(f"{src} not found — run `geometa scrape --source geometas` first")
+    metas = json.loads(src.read_text(encoding="utf-8"))
+    raw = data_dir / "features_raw"
+    raw.mkdir(parents=True, exist_ok=True)
     cats: dict[str, list[dict]] = {}
     for m in metas:
         cats.setdefault(m["categories"][0], []).append(m)
 
-    only = sys.argv[1:]
     if only:
         todo = [c for c in cats if c in only]
     else:
-        todo = [c for c in cats if not (RAW / f"{slug(c)}.json").exists()]
+        todo = [c for c in cats if not (raw / f"{slug(c)}.json").exists()]
     print(f"Categories to process: {len(todo)}")
 
     sem = anyio.Semaphore(PARALLEL)
     async with anyio.create_task_group() as tg:
         for c in todo:
-            tg.start_soon(build_category, c, cats[c], sem)
-    merge(metas)
+            tg.start_soon(build_category, c, cats[c], sem, raw)
+    merge(metas, data_dir)
 
 
-if __name__ == "__main__":
-    anyio.run(main)
+
+def run(data_dir: Path, only: list[str]) -> None:
+    anyio.run(build, data_dir, only)

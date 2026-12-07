@@ -1,16 +1,12 @@
-"""GeoMeta Overlay — entry point.
-
-    python main.py
-
-F8            — analyze the screen (any window; nothing is shown if there is no Street View)
-F9            — hide the overlay
-Ctrl+Shift+F8 — quit
+"""The overlay app: hotkeys -> screenshot -> analysis -> overlay.
 
 Threads:
   main    — tkinter (overlay) + event queue handling;
   hotkeys — RegisterHotKey + Windows message loop;
-  asyncio — Claude clients (warmed up in advance).
+  asyncio — model providers (warmed up in advance).
 """
+from __future__ import annotations
+
 import asyncio
 import ctypes
 import ctypes.wintypes as wt
@@ -19,42 +15,37 @@ import threading
 import tkinter as tk
 import traceback
 
-import capture
-import config
-from analyzer import Analyzer, place_line
-from overlay import Overlay
+from . import capture
+from .analyzer import Analyzer, place_line, usage_line
+from .overlay import Overlay
+from .settings import Hotkey, Settings
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
 WM_HOTKEY, WM_QUIT = 0x0312, 0x0012
-MOD_CONTROL, MOD_SHIFT, MOD_NOREPEAT = 0x2, 0x4, 0x4000
-HK_ANALYZE, HK_HIDE, HK_QUIT = 1, 2, 3
+MOD_NOREPEAT = 0x4000
 
 
 class HotkeyThread(threading.Thread):
-    def __init__(self, events: queue.Queue):
+    def __init__(self, events: queue.Queue, hotkeys: dict[str, Hotkey]):
         super().__init__(daemon=True, name="hotkeys")
         self.events = events
+        self.hotkeys = hotkeys
         self.thread_id = None
 
     def run(self):
         self.thread_id = kernel32.GetCurrentThreadId()
-        keys = [
-            (HK_ANALYZE, MOD_NOREPEAT, config.HOTKEY_ANALYZE, "analyze"),
-            (HK_HIDE, MOD_NOREPEAT, config.HOTKEY_HIDE, "hide"),
-            (HK_QUIT, MOD_NOREPEAT | MOD_CONTROL | MOD_SHIFT, config.HOTKEY_ANALYZE, "quit"),
-        ]
         names = {}
-        for hk_id, mods, vk, name in keys:
-            if not user32.RegisterHotKey(None, hk_id, mods, vk):
-                print(f"! Could not register the '{name}' hotkey — another program (or another copy "
-                      f"of this app) already uses it")
+        for hk_id, (name, hk) in enumerate(self.hotkeys.items(), 1):
+            if not user32.RegisterHotKey(None, hk_id, MOD_NOREPEAT | hk.mods, hk.vk):
+                print(f"! Could not register the '{name}' hotkey ({hk.text}) — another program "
+                      f"(or another copy of this app) already uses it")
             names[hk_id] = name
         msg = wt.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY:
                 self.events.put((names.get(msg.wParam), None))
-        for hk_id, *_ in keys:
+        for hk_id in names:
             user32.UnregisterHotKey(None, hk_id)
 
     def stop(self):
@@ -63,34 +54,34 @@ class HotkeyThread(threading.Thread):
 
 
 class App:
-    def __init__(self):
+    def __init__(self, settings: Settings):
+        self.settings = settings
         capture.set_dpi_aware()
         self.events: queue.Queue = queue.Queue()
         self.loop = asyncio.new_event_loop()
         threading.Thread(target=self.loop.run_forever, daemon=True, name="asyncio").start()
-        self.analyzer = Analyzer(config.MODEL, config.EFFORT, config.LOCATE_MODEL, config.LOCATE_EFFORT,
-                                 parallel=config.PARALLEL_STAGES)
+        self.analyzer = Analyzer(settings)
         self.loop.call_soon_threadsafe(self.analyzer.prewarm)
-        self.hotkeys = HotkeyThread(self.events)
+        self.hotkeys = HotkeyThread(self.events, settings.hotkeys)
         self.hotkeys.start()
         self.root = tk.Tk()
-        self.overlay = Overlay(self.root)
+        self.overlay = Overlay(self.root, settings.overlay)
         self.busy = False
 
     def anchor(self, win: capture.Window) -> tuple[int, int]:
         """Top-right corner of the window, below the browser address bar."""
         s = win.scale
-        return win.right - int(16 * s), win.top + int((config.BROWSER_BAR + 12) * s)
+        return win.right - int(16 * s), win.top + int((self.settings.capture.browser_bar + 12) * s)
 
     def on_analyze(self):
         if self.busy:
             return
         self.overlay.hide()
         self.root.update()  # the overlay must not end up in the screenshot
-        img, win = capture.capture()
+        img, win = capture.capture(self.settings.capture, self.settings.data_dir / "last_shot.jpg")
         anchor = self.anchor(win)
         self.busy = True
-        self.overlay.show_loading(anchor)
+        self.overlay.show_loading(anchor, self.settings.level)
         fut = asyncio.run_coroutine_threadsafe(self.analyzer.run(img), self.loop)
         fut.add_done_callback(lambda f: self.events.put(("result", (f, anchor))))
 
@@ -107,7 +98,7 @@ class App:
             print("no Street View")
             return
         fix = f" (metas said {final.corrected_from})" if final.corrected_from else ""
-        print(f"{final.country} {final.confidence:.0%} ({final.secs:.1f} s){fix}")
+        print(f"{final.country} {final.confidence:.0%} ({final.secs:.1f} s, {usage_line(final.usage)}){fix}")
         for c in final.places:
             print(f"   {c['probability']:.0%} {place_line(c, final.country)} ({c['lat']:.2f}, {c['lon']:.2f})")
         self.overlay.show_final(final, anchor)
@@ -139,10 +130,15 @@ class App:
         self.root.destroy()
 
     def run(self):
-        print("GeoMeta Overlay is running. F8 — analyze, F9 — hide, Ctrl+Shift+F8 — quit.")
+        keys = self.settings.hotkeys
+        print(f"GeoMeta Overlay is running ({self.analyzer.label}).")
+        print(f"{keys['analyze'].text} — analyze, {keys['hide'].text} — hide, {keys['quit'].text} — quit.")
         self.root.after(30, self.poll)
         self.root.mainloop()
 
 
-if __name__ == "__main__":
-    App().run()
+def run(settings: Settings) -> None:
+    missing = {"analyze", "hide", "quit"} - settings.hotkeys.keys()
+    if missing:
+        raise SystemExit(f"[hotkeys] is missing: {', '.join(sorted(missing))}")
+    App(settings).run()

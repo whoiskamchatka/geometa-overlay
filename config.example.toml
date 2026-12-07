@@ -1,0 +1,130 @@
+# GeoMeta Overlay settings.
+# Copy this file to config.toml (or run `geometa init-config`) and edit.
+# Anything you leave out keeps its default. API keys go into environment variables or a
+# .env file next to config.toml (see .env.example), never into this file.
+
+# ------------------------------------------------------------------ what to find
+
+# country — country only (one model call, fastest)
+# region  — country + region (state / province)
+# city    — country, region and the nearest city or town
+level = "city"
+
+# Tokens <-> speed slider. The level stays the same; only the way changes.
+# eco, balanced — stages one after another: the locator gets the meta hint (more accurate)
+# fast, max     — both stages at once: faster, but the locator gets no hint
+# (eco and max get their own behaviour in v0.3: early stop / voting)
+speed = "balanced"
+
+# Where to put the main dot. "probable" = the most likely place.
+# ("max_score" — the dot with the best expected GeoGuessr score — comes in v0.3.)
+point_strategy = "probable"
+
+# Optional: pick one of the [presets.*] below.
+# preset = "fast_country"
+
+# ------------------------------------------------------------------ models
+
+# Stage 1 "eyes": reports the visible features from the catalog.
+# Stage 2 "locate": puts the photo on the map.
+#
+# provider: claude_code (your Claude subscription, no key) | anthropic | openai |
+#           openrouter | gemini | groq | ollama | lmstudio | any [providers.<name>] below
+# model:    claude_code -> sonnet | opus | haiku
+#           anthropic   -> claude-sonnet-5-5 | claude-opus-5-5 | claude-haiku-5-5
+#                          (sonnet / opus / haiku also work)
+#           others      -> the provider's own model id (must accept images)
+# effort:   low | medium | high (Claude); for OpenAI-compatible providers it is only sent
+#           when the provider has send_effort = true
+# thinking: auto | off ("off" turns extended thinking off where the model allows it)
+[eyes]
+provider = "claude_code"
+model = "sonnet"
+effort = "low"
+
+[locate]
+provider = "claude_code"
+model = "sonnet"
+effort = "low"
+
+# ------------------------------------------------------------------ providers
+# Built-in profiles already exist for every provider listed above. Override a field or
+# add your own OpenAI-compatible endpoint:
+#
+# [providers.ollama]
+# base_url = "http://192.168.1.10:11434/v1"
+#
+# [providers.my_server]
+# type = "openai_compat"              # claude_code | anthropic | openai_compat
+# base_url = "http://localhost:8000/v1"
+# api_key_env = "MY_SERVER_KEY"       # name of the environment variable, "" = no key
+# response_format = "json_object"     # json_schema | json_object | none
+# max_tokens_param = "max_tokens"     # OpenAI's newest models want "max_completion_tokens"
+# send_effort = false                 # send `reasoning_effort` (reasoning models only)
+#
+# [providers.anthropic]
+# fallbacks = true                    # on a policy decline, retry on a fallback model
+
+# ------------------------------------------------------------------ presets
+# A preset overrides any setting above. Select it with `preset = "..."` or `--preset`.
+
+[presets.fast_country]
+level = "country"
+speed = "fast"
+
+[presets.city_api]
+level = "city"
+eyes = { provider = "anthropic", model = "claude-sonnet-5-5", effort = "low" }
+locate = { provider = "anthropic", model = "claude-sonnet-5-5", effort = "low" }
+
+# ------------------------------------------------------------------ hotkeys
+# F1..F24, letters, digits, Pause, Insert, Home, End, PageUp, PageDown, Delete, ScrollLock,
+# with Ctrl / Shift / Alt / Win modifiers.
+[hotkeys]
+analyze = "F8"
+hide = "F9"
+quit = "Ctrl+Shift+F8"
+
+# ------------------------------------------------------------------ screen capture
+[capture]
+# "monitor" — the whole screen the active window is on; "window" — the active window only
+mode = "monitor"
+# If the window title contains one of these words, the browser bar and the Maps UI are
+# blacked out so the AI cannot read the address or the coordinates in the URL.
+window_title_keywords = ["Google Maps", "Google Карты", "Карты Google", "Google Mapy"]
+# Tabs + address bar height, in pixels at 100% Windows scaling (multiplied by the scale).
+# Browser fullscreen (F11) is detected automatically.
+browser_bar = 125
+# Save data/last_shot.jpg — exactly what the AI sees.
+save_last_shot = true
+
+# Areas measured from the corners of the Google Maps page (below the browser bar),
+# pixels at 100% scaling. width = "full" means the full page width.
+[[capture.masks]]   # Street View address card
+corner = "top-left"
+width = 460
+height = 160
+
+[[capture.masks]]   # minimap
+corner = "bottom-left"
+width = 360
+height = 260
+
+[[capture.masks]]   # compass, zoom, buttons
+corner = "bottom-right"
+width = 120
+height = 340
+
+[[capture.masks]]   # bottom strip: capture date, copyright
+corner = "bottom-left"
+width = "full"
+height = 32
+
+# ------------------------------------------------------------------ overlay
+[overlay]
+seconds = 25     # hide the result after this many seconds
+alpha = 0.97     # lower = more see-through
+
+# ------------------------------------------------------------------ paths
+[paths]
+data_dir = "data"   # relative to this file

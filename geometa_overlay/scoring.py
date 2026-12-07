@@ -14,9 +14,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from countries import COUNTRIES, LEFT_DRIVING, SCRIPTS
-
-DATA = Path(__file__).parent / "data"
+from .countries import COUNTRIES, LEFT_DRIVING, SCRIPTS
 
 RELIABILITY = {"strong": 1.0, "medium": 0.6, "weak": 0.3}
 CERTAINTY = {"high": 1.0, "low": 0.5}
@@ -28,11 +26,16 @@ GUESS_BONUS = 2.5
 # Tune it with eval.py on real screenshots.
 SCALE = 1.5
 
-_features = {f["id"]: f for f in json.loads((DATA / "features.json").read_text(encoding="utf-8"))["features"]}
 
 
-def features() -> dict[str, dict]:
-    return _features
+def load_features(path: Path) -> dict[str, dict]:
+    """data/features.json -> {feature id: feature}. Built by `geometa build-features`."""
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"{path} not found. Download the metas and build the catalog first:\n"
+            "    geometa scrape --source geometas\n"
+            "    geometa build-features")
+    return {f["id"]: f for f in json.loads(path.read_text(encoding="utf-8"))["features"]}
 
 
 @dataclass
@@ -56,8 +59,8 @@ class Verdict:
         return self.top[0][1]
 
 
-def score(seen: dict) -> Verdict:
-    """seen — JSON from the eyes stage (see analyzer.SCHEMA)."""
+def score(seen: dict, features: dict[str, dict]) -> Verdict:
+    """seen — JSON from the eyes stage (see analyzer.SCHEMA); features — load_features()."""
     s = {c: 0.0 for c in COUNTRIES}
     ev: list[Evidence] = []
     n = len(COUNTRIES)
@@ -80,7 +83,7 @@ def score(seen: dict) -> Verdict:
         ev.append(Evidence(f"script: {script}", sorted(ok), 0))
 
     for hit in seen.get("features", []):
-        f = _features.get(hit.get("id"))
+        f = features.get(hit.get("id"))
         if not f:
             continue
         k = len(f["countries"])

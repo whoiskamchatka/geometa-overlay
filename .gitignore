@@ -1,19 +1,30 @@
 __pycache__/
 *.pyc
+*.egg-info/
+build/
+dist/
+.pytest_cache/
 .venv/
 venv/
+
+# Personal settings and keys
+config.toml
 .env
 
 # Downloaded / built locally by each user — never committed.
 # See README ("Getting the data") and SOURCES_AUDIT.md.
-# python scraper.py
-data/metas.json
-data/img/
-# python build_features.py
+# geometa scrape
+data/sources/
+data/cache/
+# geometa build-features
 data/features.json
 data/features_raw/
-# python build_maps.py (downloads Natural Earth)
+# geometa build-maps
 data/ne_50m_admin_0_countries.geojson
+data/country_shapes.json
+# pre-0.2 locations
+data/metas.json
+data/img/
 
 # Generated at runtime
 data/last_shot.jpg
